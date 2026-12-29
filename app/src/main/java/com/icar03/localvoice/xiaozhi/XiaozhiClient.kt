@@ -124,7 +124,10 @@ class XiaozhiClient(
 
     private val playbackRunning = AtomicBoolean(false)
     private var playbackThread: Thread? = null
-    private val downlinkQueue = LinkedBlockingQueue<ByteArray>(200)
+    private data class Packet(val epoch: Long, val opus: ByteArray)
+    private val downlinkQueue = LinkedBlockingQueue<Packet>(200)
+    private val playbackLock = Any()
+    private var playbackEpoch = 0L
     private var audioTrack: AudioTrack? = null
     private var opusDecoderHandle: Long = 0L
     private var focusRequest: AudioFocusRequest? = null
@@ -134,14 +137,28 @@ class XiaozhiClient(
         postAt = { task, time -> mainHandler.postAtTime(task, time) },
         remove = { mainHandler.removeCallbacks(it) },
         onTimeout = {
-            if (state == XiaozhiState.LISTENING && conversationMode != ConversationMode.UNLIMITED_CHAT) {
-                emitLog("聆听超时，未收到语音识别结果，已静默退出会话")
-                disconnect()
+            synchronized(this) {
+                if (state == XiaozhiState.LISTENING && conversationMode != ConversationMode.UNLIMITED_CHAT) {
+                    emitLog("聆听超时，未收到语音识别结果，已静默退出会话")
+                    disconnect()
+                }
             }
         },
     )
 
     private var pendingPostTtsRunnable: Runnable? = null
+    private var pendingDetect: Runnable? = null
+
+    private val interrupt = XiaozhiInterrupt(
+        lock = this,
+        postDelayed = { task, delay -> mainHandler.postDelayed(task, delay) },
+        remove = { mainHandler.removeCallbacks(it) },
+        silence = { cancelTimers(); stopPlaybackQueue() },
+        sendAbort = { webSocket?.send(it) },
+        enterIdle = { updateState(XiaozhiState.IDLE) },
+        listen = { startListening(Turn.MANUAL) },
+        disconnect = ::disconnect,
+    )
 
     @Volatile
     private var pendingConfirmationFollowUp: String? = null
@@ -158,10 +175,12 @@ class XiaozhiClient(
 
     private fun cancelTimers() {
         silenceWatchdog.cancel()
-        clearPostTtsAction()
+        clearDeferredActions()
     }
 
-    private fun clearPostTtsAction() {
+    private fun clearDeferredActions() {
+        pendingDetect?.let { mainHandler.removeCallbacks(it) }
+        pendingDetect = null
         pendingPostTtsRunnable?.let { mainHandler.removeCallbacks(it) }
         pendingPostTtsRunnable = null
         listener?.onFollowUpHint("")
@@ -180,6 +199,7 @@ class XiaozhiClient(
     fun isConnected(): Boolean =
         webSocket != null && state != XiaozhiState.DISCONNECTED && state != XiaozhiState.CONNECTING
 
+    @Synchronized
     fun connect(
         wsUrl: String,
         wsToken: String,
@@ -244,14 +264,14 @@ class XiaozhiClient(
             }
 
             override fun onMessage(ws: WebSocket, bytes: ByteString) {
-                if (webSocket === ws) handleBinaryAudio(bytes.toByteArray())
+                handleBinaryAudio(ws, bytes)
             }
 
             override fun onClosing(ws: WebSocket, code: Int, reason: String) {
                 ws.close(1000, null)
             }
 
-            override fun onClosed(ws: WebSocket, code: Int, reason: String) {
+            override fun onClosed(ws: WebSocket, code: Int, reason: String) = synchronized(this@XiaozhiClient) {
                 if (webSocket === ws) {
                     webSocket = null
                     emitLog("小智语音会话已结束 (code=$code)")
@@ -259,7 +279,7 @@ class XiaozhiClient(
                 }
             }
 
-            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) {
+            override fun onFailure(ws: WebSocket, t: Throwable, response: Response?) = synchronized(this@XiaozhiClient) {
                 if (webSocket === ws) {
                     webSocket = null
                     val httpInfo = response?.let { " HTTP ${it.code}" } ?: ""
@@ -270,22 +290,15 @@ class XiaozhiClient(
         })
     }
 
+    @Synchronized
     fun disconnect() {
-        cancelTimers()
-        pendingConfirmationFollowUp = null
         val ws = webSocket
         webSocket = null
         runCatching { ws?.close(1000, "client_silent_leave") }
         cleanupAudioAndState()
     }
 
-    /**
-     * One-tap interaction:
-     * - DISCONNECTED: opens WebSocket on-demand and starts listening immediately
-     * - LISTENING (in follow-up silence window or unlimited chat): silently ends session
-     * - LISTENING (normal user speech): sends listen stop to trigger immediate reply
-     * - SPEAKING: aborts TTS immediately and starts listening for user's interruption
-     */
+    @Synchronized
     fun toggleTalk() {
         when (state) {
             XiaozhiState.DISCONNECTED -> {
@@ -301,27 +314,17 @@ class XiaozhiClient(
             XiaozhiState.CONNECTING -> {
                 emitLog("正在秒连小智，请稍候...")
             }
-            XiaozhiState.IDLE -> {
-                startListening()
-            }
-            XiaozhiState.LISTENING -> {
-                if (silenceWatchdog.awaitingFollowUp || conversationMode == ConversationMode.UNLIMITED_CHAT) {
-                    emitLog("已手动静默结束当前会话")
-                    disconnect()
-                } else {
-                    stopListening()
-                }
-            }
-            XiaozhiState.SPEAKING -> {
-                abortSpeaking("user_interrupt")
-                startListening()
+            else -> {
+                if (state == XiaozhiState.SPEAKING) emitLog("已打断小智播报，重新聆听")
+                if (state == XiaozhiState.LISTENING) emitLog("已手动结束当前对话")
+                interrupt.toggleConnected(state, sessionId)
             }
         }
     }
 
     private fun startListening(turn: Turn = Turn.MANUAL) {
         val ws = webSocket ?: return
-        if (state == XiaozhiState.LISTENING) return
+        if (state == XiaozhiState.LISTENING || interrupt.abortingTts) return
         cancelTimers()
         stopPlaybackQueue()
 
@@ -346,21 +349,7 @@ class XiaozhiClient(
         startMicStreaming()
     }
 
-    fun stopListening() {
-        cancelTimers()
-        stopMicStreaming()
-        val ws = webSocket ?: return
-        val msg = JSONObject().apply {
-            if (sessionId.isNotEmpty()) put("session_id", sessionId)
-            put("type", "listen")
-            put("state", "stop")
-        }
-        ws.send(msg.toString())
-        if (state == XiaozhiState.LISTENING) {
-            updateState(XiaozhiState.IDLE)
-        }
-    }
-
+    @Synchronized
     fun sendTextUtterance(text: String) {
         val ws = webSocket
         if (ws == null || !isConnected()) {
@@ -374,12 +363,12 @@ class XiaozhiClient(
             }
             return
         }
-        cancelTimers()
-        if (state == XiaozhiState.SPEAKING) {
-            abortSpeaking("user_text")
+        interrupt.sendTextUtterance(state, sessionId) {
+            cancelTimers()
+            stopMicStreaming()
+            if (state == XiaozhiState.LISTENING) updateState(XiaozhiState.IDLE)
+            sendDetectTextNow(ws, text)
         }
-        stopMicStreaming()
-        sendDetectTextNow(ws, text)
     }
 
     private fun sendDetectTextNow(ws: WebSocket, text: String) {
@@ -393,19 +382,7 @@ class XiaozhiClient(
         emitLog("▶ 已发送给小智：「$text」")
     }
 
-    fun abortSpeaking(reason: String = "user_interrupt") {
-        cancelTimers()
-        stopPlaybackQueue()
-        val ws = webSocket ?: return
-        val msg = JSONObject().apply {
-            if (sessionId.isNotEmpty()) put("session_id", sessionId)
-            put("type", "abort")
-            put("reason", reason)
-        }
-        ws.send(msg.toString())
-        updateState(XiaozhiState.IDLE)
-    }
-
+    @Synchronized
     private fun handleTextMessage(ws: WebSocket, raw: String) {
         if (webSocket !== ws) return
         val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return
@@ -426,12 +403,15 @@ class XiaozhiClient(
                 pendingTextOnReady = null
                 if (!queuedText.isNullOrBlank()) {
                     // Brief 350ms wait so server completes MCP tools/list warmup before handling text
-                    mainHandler.postDelayed({
-                        val currentWs = webSocket
-                        if (currentWs === ws && isConnected()) {
-                            sendDetectTextNow(currentWs, queuedText)
+                    val task = object : Runnable {
+                        override fun run() = synchronized(this@XiaozhiClient) {
+                            if (pendingDetect !== this || webSocket !== ws) return@synchronized
+                            pendingDetect = null
+                            sendDetectTextNow(ws, queuedText)
                         }
-                    }, 350L)
+                    }
+                    pendingDetect = task
+                    mainHandler.postDelayed(task, 350L)
                 } else if (autoStartListenOnReady) {
                     autoStartListenOnReady = false
                     startListening()
@@ -439,34 +419,37 @@ class XiaozhiClient(
             }
 
             "stt" -> {
+                if (interrupt.abortingTts) return
                 val text = (obj.opt("text") as? String)?.trim().orEmpty()
                 if (silenceWatchdog.onStt(text)) listener?.onFollowUpHint("")
                 if (text.isNotEmpty()) {
+                    if (state == XiaozhiState.LISTENING) {
+                        stopMicStreaming()
+                        updateState(XiaozhiState.IDLE)
+                    }
                     emitLog("  [小智 STT] 「$text」")
                     listener?.onSttText(text)
                 }
             }
 
-            "tts" -> {
-                when (obj.optString("state", "")) {
-                    "start" -> {
-                        silenceWatchdog.onTtsStart()
-                        clearPostTtsAction()
-                        stopMicStreaming()
-                        updateState(XiaozhiState.SPEAKING)
+            "tts" -> interrupt.onTts(
+                obj.optString("state", ""), state,
+                start = {
+                    silenceWatchdog.onTtsStart()
+                    clearDeferredActions()
+                    stopMicStreaming()
+                    audioTrack?.play()
+                    updateState(XiaozhiState.SPEAKING)
+                },
+                sentence = {
+                    val text = obj.optString("text", "").trim()
+                    if (text.isNotEmpty()) {
+                        emitLog("  [小智回复] $text")
+                        listener?.onTtsText(text)
                     }
-                    "sentence_start" -> {
-                        val text = obj.optString("text", "").trim()
-                        if (text.isNotEmpty()) {
-                            emitLog("  [小智回复] $text")
-                            listener?.onTtsText(text)
-                        }
-                    }
-                    "stop" -> {
-                        schedulePostTtsAction(ws)
-                    }
-                }
-            }
+                },
+                afterPlayback = { schedulePostTtsAction(ws) },
+            )
 
             "mcp" -> {
                 mcpExecutor.execute {
@@ -492,48 +475,42 @@ class XiaozhiClient(
      */
     private fun schedulePostTtsAction(ws: WebSocket) {
         pendingPostTtsRunnable?.let { mainHandler.removeCallbacks(it) }
-        val r = object : Runnable {
-            override fun run() {
-                if (webSocket !== ws || state != XiaozhiState.SPEAKING) return
+        val task = object : Runnable {
+            private var draining = false
+
+            override fun run() = synchronized(this@XiaozhiClient) {
+                if (pendingPostTtsRunnable !== this || webSocket !== ws ||
+                    state != XiaozhiState.SPEAKING) return@synchronized
                 if (downlinkQueue.isNotEmpty()) {
+                    draining = false
                     mainHandler.postDelayed(this, 120L)
-                    return
-                }
-                // Extra 380ms for AudioTrack hardware buffer tail drain
-                val drainFinish = Runnable {
-                    if (webSocket !== ws || state != XiaozhiState.SPEAKING) return@Runnable
-                    val pendingConfirm = pendingConfirmationFollowUp
+                } else if (!draining) {
+                    draining = true
+                    mainHandler.postDelayed(this, 380L) // Drain the AudioTrack buffer.
+                } else {
+                    pendingPostTtsRunnable = null
+                    val confirm = pendingConfirmationFollowUp != null
                     pendingConfirmationFollowUp = null
-                    if (pendingConfirm != null) {
+                    if (!confirm && conversationMode == ConversationMode.SINGLE_TURN) {
+                        emitLog("单轮播报结束，已静默退出会话")
+                        disconnect()
+                    } else {
                         updateState(XiaozhiState.IDLE)
-                        startListening(Turn.CONFIRMATION)
-                        return@Runnable
-                    }
-                    when (conversationMode) {
-                        ConversationMode.SINGLE_TURN -> {
-                            emitLog("单轮播报结束，已静默退出会话")
-                            disconnect()
-                        }
-                        ConversationMode.CONTINUOUS_AUTO_LEAVE, ConversationMode.UNLIMITED_CHAT -> {
-                            updateState(XiaozhiState.IDLE)
-                            startListening(Turn.FOLLOW_UP)
-                        }
+                        startListening(if (confirm) Turn.CONFIRMATION else Turn.FOLLOW_UP)
                     }
                 }
-                pendingPostTtsRunnable = drainFinish
-                mainHandler.postDelayed(drainFinish, 380L)
+                Unit
             }
         }
-        pendingPostTtsRunnable = r
-        mainHandler.postDelayed(r, 120L)
+        pendingPostTtsRunnable = task
+        mainHandler.postDelayed(task, 120L)
     }
 
-    private fun handleBinaryAudio(rawBytes: ByteArray) {
-        if (state == XiaozhiState.LISTENING) return
-        val opusPayload = unwrapBinaryFrame(rawBytes) ?: return
-        if (opusPayload.isNotEmpty()) {
-            downlinkQueue.offer(opusPayload)
-        }
+    @Synchronized
+    private fun handleBinaryAudio(ws: WebSocket, bytes: ByteString) {
+        if (webSocket !== ws || !interrupt.acceptsAudio(state)) return
+        val opus = unwrapBinaryFrame(bytes.toByteArray()) ?: return
+        if (opus.isNotEmpty()) downlinkQueue.offer(Packet(playbackEpoch, opus))
     }
 
     private fun wrapBinaryFrame(opus: ByteArray): ByteArray = when (wsProtocolVersion) {
@@ -684,7 +661,6 @@ class XiaozhiClient(
 
         opusDecoderHandle = dec
         audioTrack = track
-        track.play()
         playbackRunning.set(true)
 
         val maxFrameSamples = sampleRate * 120 / 1000
@@ -693,9 +669,18 @@ class XiaozhiClient(
                 val packet = runCatching { downlinkQueue.poll(150, TimeUnit.MILLISECONDS) }.getOrNull()
                     ?: continue
                 if (!playbackRunning.get()) break
-                val pcm = OpusNative.nativeDecode(dec, packet, maxFrameSamples)
-                if (pcm != null && pcm.isNotEmpty()) {
-                    runCatching { track.write(pcm, 0, pcm.size) }
+                val pcm = OpusNative.nativeDecode(dec, packet.opus, maxFrameSamples) ?: continue
+                var offset = 0
+                while (offset < pcm.size) {
+                    // Serialize flush with short non-blocking writes. A decoded packet from
+                    // an interrupted turn stays invalid even after a new TTS starts.
+                    val count = synchronized(playbackLock) {
+                        if (!playbackRunning.get() || packet.epoch != playbackEpoch ||
+                            !interrupt.acceptsAudio(state)) return@synchronized -1
+                        track.write(pcm, offset, pcm.size - offset, AudioTrack.WRITE_NON_BLOCKING)
+                    }
+                    if (count < 0) break
+                    if (count == 0) Thread.sleep(5) else offset += count
                 }
             }
         }.apply {
@@ -704,14 +689,16 @@ class XiaozhiClient(
         }
     }
 
-    private fun stopPlaybackQueue() {
+    private fun stopPlaybackQueue() = synchronized(playbackLock) {
+        playbackEpoch++
         downlinkQueue.clear()
-        runCatching { audioTrack?.pause(); audioTrack?.flush(); audioTrack?.play() }
+        audioTrack?.pause()
+        audioTrack?.flush()
     }
 
     private fun stopPlaybackPipeline() {
         playbackRunning.set(false)
-        downlinkQueue.clear()
+        stopPlaybackQueue()
         runCatching { playbackThread?.join(400) }
         playbackThread = null
         runCatching { audioTrack?.stop(); audioTrack?.release() }
@@ -723,7 +710,9 @@ class XiaozhiClient(
     }
 
     private fun cleanupAudioAndState() {
+        interrupt.reset()
         cancelTimers()
+        pendingConfirmationFollowUp = null
         stopMicStreaming()
         stopPlaybackPipeline()
         abandonAudioFocus()

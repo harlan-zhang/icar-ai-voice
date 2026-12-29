@@ -4,5 +4,5 @@
     <string name="place_search_provider">联网搜索 · %1$s</string>
     <string name="selected_count">已选 %1$d 项动作</string>
     <string name="accessibility_service_label">iCAR 小智方向盘按键接管</string>
-    <string name="accessibility_service_desc">用于录制方向盘语音键，按设置通过单击或双击、长按唤醒小智，并在接管时尝试关闭原车语音窗口。</string>
+    <string name="accessibility_service_desc">用于录制方向盘语音键，按设置通过短按或双击、长按唤醒小智。接管时读取当前窗口包名，识别并尝试关闭原车语音窗口。</string>
 </resources>

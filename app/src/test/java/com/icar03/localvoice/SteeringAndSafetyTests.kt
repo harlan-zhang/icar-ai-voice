@@ -1,6 +1,7 @@
 package com.icar03.localvoice
 
 import com.icar03.localvoice.car.CherySoftConfigDecoder
+import com.icar03.localvoice.car.SteeringTriggerMode
 import com.icar03.localvoice.car.SteeringTriggerReason
 import com.icar03.localvoice.car.SteeringWheelKeyDetector
 import com.icar03.localvoice.car.VirtualCarTransport
@@ -29,6 +30,7 @@ class SteeringAndSafetyTests {
     fun singleShortPressDoesNotTriggerTakeover() {
         val triggers = mutableListOf<SteeringTriggerReason>()
         val detector = SteeringWheelKeyDetector(onTakeover = { r, _ -> triggers.add(r) })
+        detector.triggerMode = SteeringTriggerMode.DOUBLE_OR_LONG
 
         detector.onKeyEdge(true, 231, 1000L)
         detector.onKeyEdge(false, 231, 1150L)
@@ -40,6 +42,7 @@ class SteeringAndSafetyTests {
     fun doubleClickTriggersTakeover() {
         val triggers = mutableListOf<Pair<SteeringTriggerReason, Int>>()
         val detector = SteeringWheelKeyDetector(onTakeover = { r, k -> triggers.add(r to k) })
+        detector.triggerMode = SteeringTriggerMode.DOUBLE_OR_LONG
 
         detector.onKeyEdge(true, 231, 1000L)
         detector.onKeyEdge(false, 231, 1120L)
@@ -53,6 +56,7 @@ class SteeringAndSafetyTests {
     fun longPressTriggersTakeover() {
         val triggers = mutableListOf<SteeringTriggerReason>()
         val detector = SteeringWheelKeyDetector(onTakeover = { r, _ -> triggers.add(r) })
+        detector.triggerMode = SteeringTriggerMode.DOUBLE_OR_LONG
 
         detector.onKeyEdge(true, 231, 2000L)
         detector.onKeyEdge(false, 231, 2750L)
@@ -64,6 +68,7 @@ class SteeringAndSafetyTests {
     fun dualSourceEventsWithin45MsAreDeduplicated() {
         val triggers = mutableListOf<SteeringTriggerReason>()
         val detector = SteeringWheelKeyDetector(onTakeover = { r, _ -> triggers.add(r) })
+        detector.triggerMode = SteeringTriggerMode.DOUBLE_OR_LONG
 
         // Same physical single press arriving from both CAN #551 and AccessibilityService 15ms apart
         detector.onKeyEdge(true, 231, 3000L)
@@ -83,6 +88,7 @@ class SteeringAndSafetyTests {
             onKeyLearned = { learned.add(it) },
         )
 
+        detector.triggerMode = SteeringTriggerMode.DOUBLE_OR_LONG
         detector.startLearning()
         detector.onKeyEdge(true, 502, 100L)
         detector.onKeyEdge(false, 502, 200L)

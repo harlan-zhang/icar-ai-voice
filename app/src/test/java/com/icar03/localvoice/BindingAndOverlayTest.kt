@@ -14,15 +14,17 @@ class BindingAndOverlayTest {
     @Test fun steeringModeAndLearnedCodePersistAndCanReturnToDefaults() {
         val store = memoryPreferences()
         val prefs = AppPrefs(store)
-        assertEquals(SteeringTriggerMode.DOUBLE_OR_LONG, prefs.steeringTriggerMode)
-        prefs.steeringTriggerMode = SteeringTriggerMode.SINGLE_TAKEOVER
+        assertEquals(SteeringTriggerMode.SHORT_TAKEOVER, prefs.steeringTriggerMode)
+        store.edit().putString("steering_trigger_mode", "SINGLE_TAKEOVER").apply()
+        assertEquals(SteeringTriggerMode.SHORT_TAKEOVER, AppPrefs(store).steeringTriggerMode)
+        prefs.steeringTriggerMode = SteeringTriggerMode.DOUBLE_OR_LONG
         prefs.learnedSteeringKeyCode = 502
         val restored = AppPrefs(store)
-        assertEquals(SteeringTriggerMode.SINGLE_TAKEOVER, restored.steeringTriggerMode)
+        assertEquals(SteeringTriggerMode.DOUBLE_OR_LONG, restored.steeringTriggerMode)
         assertEquals(502, restored.learnedSteeringKeyCode)
         restored.learnedSteeringKeyCode = -1
         store.edit().putString("steering_trigger_mode", "unknown").apply()
-        assertEquals(SteeringTriggerMode.DOUBLE_OR_LONG, prefs.steeringTriggerMode)
+        assertEquals(SteeringTriggerMode.SHORT_TAKEOVER, prefs.steeringTriggerMode)
         assertEquals(-1, prefs.learnedSteeringKeyCode)
     }
 

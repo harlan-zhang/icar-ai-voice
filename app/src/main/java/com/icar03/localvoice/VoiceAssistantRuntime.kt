@@ -163,6 +163,10 @@ class VoiceAssistantRuntime private constructor(private val appContext: Context)
     }
 
     internal fun dispatchSteeringKey(event: KeyEvent, source: SteeringKeySource): Boolean {
+        // Do not re-arm a press after CAN has already classified it as a long hold.
+        if (event.repeatCount > 0 && event.action == KeyEvent.ACTION_DOWN &&
+            steeringKeyDetector.triggerMode == SteeringTriggerMode.SHORT_TAKEOVER &&
+            !steeringKeyDetector.isLearning()) return false
         val state = when (event.action) {
             KeyEvent.ACTION_DOWN -> HwKeyState.PRESS
             KeyEvent.ACTION_UP -> HwKeyState.RELEASE
@@ -418,7 +422,7 @@ class VoiceAssistantRuntime private constructor(private val appContext: Context)
     }
 
     fun triggerVoiceTalk() {
-        if (xiaozhiClient.isConnected()) {
+        if (xiaozhiClient.state != XiaozhiState.DISCONNECTED) {
             xiaozhiClient.toggleTalk()
         } else if (prefs.xiaozhiBound && supervisor.isNetworkAvailable()) {
             supervisor.openSessionForVoice()
@@ -493,11 +497,15 @@ class VoiceAssistantRuntime private constructor(private val appContext: Context)
 
     private fun handleSteeringTakeover(reason: SteeringTriggerReason, keyCode: Int) {
         addLog("⚡ 触发${reason.label} (keyCode=$keyCode)，接管唤醒小智！")
-        val dismissed = VoiceKeyAccessibilityService.dismissOemVoiceIfVisible()
-        val delayMs = if (dismissed) 220L else 0L
-        mainHandler.postDelayed({
+        val state = xiaozhiClient.state
+        if (state == XiaozhiState.SPEAKING || state == XiaozhiState.LISTENING) {
             triggerVoiceTalk()
-        }, delayMs)
+            VoiceKeyAccessibilityService.dismissOemVoiceIfVisible()
+        } else if (VoiceKeyAccessibilityService.dismissOemVoiceIfVisible()) {
+            mainHandler.postDelayed({ if (xiaozhiClient.state == state) triggerVoiceTalk() }, 180L)
+        } else {
+            triggerVoiceTalk()
+        }
     }
 
     private fun initTts() {

@@ -22,17 +22,12 @@ internal class SilenceWatchdog(
     private var voiceFrames = 0
     private var deadline = 0L
     private var extended = false
-    private var turn = Turn.MANUAL
-
-    val awaitingFollowUp: Boolean
-        @Synchronized get() = pending != null && turn != Turn.MANUAL
 
     @Synchronized
     fun start(mode: ConversationMode, seconds: Int, turn: Turn = Turn.MANUAL): Int? {
         cancel()
         if (mode == ConversationMode.UNLIMITED_CHAT) return null
         val wait = if (turn == Turn.FOLLOW_UP) seconds else maxOf(seconds, MIN_MANUAL_SECONDS)
-        this.turn = turn
         voiceFrames = 0
         extended = false
         deadline = now() + wait * 1000L

@@ -123,7 +123,8 @@ class AppPrefs internal constructor(private val sp: SharedPreferences) {
     var steeringTriggerMode: SteeringTriggerMode
         get() {
             val saved = sp.getString(KEY_STEERING_MODE, null)
-            return SteeringTriggerMode.entries.firstOrNull { it.name == saved } ?: SteeringTriggerMode.DOUBLE_OR_LONG
+            // Unset and legacy SINGLE_TAKEOVER both use release-based takeover.
+            return SteeringTriggerMode.entries.firstOrNull { it.name == saved } ?: SteeringTriggerMode.SHORT_TAKEOVER
         }
         set(value) = sp.edit().putString(KEY_STEERING_MODE, value.name).apply()
 

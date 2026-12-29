@@ -18,6 +18,8 @@ class VoiceKeyAccessibilityService : AccessibilityService() {
             "com.mengbo.aiservice",
             "com.chery.speech",
             "com.tencent.wecarspeech",
+            "com.iflytek.cutefly.speechclient.hmi",
+            "com.iflytek.autofly.voice",
         )
 
         @Volatile
@@ -26,22 +28,33 @@ class VoiceKeyAccessibilityService : AccessibilityService() {
 
         fun dismissOemVoiceIfVisible(): Boolean {
             val svc = instance ?: return false
-            val dismissed = svc.dismissIfSpeechWindow()
-            // The OEM overlay can appear after the CAN callback. Check the foreground again.
             svc.handler.removeCallbacks(svc.retry)
+            if (svc.dismissIfSpeechWindow()) return true
+            // The OEM overlay can appear after the key was released.
             svc.handler.postDelayed(svc.retry, 150L)
-            return dismissed
+            svc.handler.postDelayed(svc.retry, 350L)
+            return false
         }
+
+        internal fun speechWindow(foreground: String, active: String): String? =
+            active.ifBlank { foreground }.takeIf { it in OEM_SPEECH_PACKAGES }
     }
 
     private val handler = Handler(Looper.getMainLooper())
     private val retry = Runnable { if (instance === this) dismissIfSpeechWindow() }
     private var foregroundPackage = ""
 
+    @Suppress("DEPRECATION")
     private fun dismissIfSpeechWindow(): Boolean {
-        if (foregroundPackage !in OEM_SPEECH_PACKAGES) return false
-        Log.i(TAG, "Dismissing OEM voice overlay ($foregroundPackage) via BACK")
-        return performGlobalAction(GLOBAL_ACTION_BACK)
+        // A newer active window takes precedence over a delayed accessibility event.
+        val root = rootInActiveWindow
+        val active = try { root?.packageName?.toString().orEmpty() } finally { root?.recycle() }
+        val speech = speechWindow(foregroundPackage, active) ?: return false
+        if (!performGlobalAction(GLOBAL_ACTION_BACK)) return false
+        handler.removeCallbacks(retry)
+        foregroundPackage = ""
+        Log.i(TAG, "Dismissed OEM voice overlay ($speech) via BACK")
+        return true
     }
 
     override fun onServiceConnected() {

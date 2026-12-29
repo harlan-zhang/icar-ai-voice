@@ -1,12 +1,12 @@
 package com.icar03.localvoice.car
 
 enum class SteeringTriggerMode(val label: String) {
-    DOUBLE_OR_LONG("双击 / 长按（保留原车语音）"),
-    SINGLE_TAKEOVER("单击直接接管小智"),
+    SHORT_TAKEOVER("短按接管小智（保留原车长按）"),
+    DOUBLE_OR_LONG("双击 / 长按（保留原车短按语音）"),
 }
 
 enum class SteeringTriggerReason(val label: String) {
-    SINGLE_PRESS("方向盘语音键单击"),
+    SHORT_PRESS("方向盘语音键短按"),
     DOUBLE_CLICK("方向盘语音键双击"),
     LONG_PRESS("方向盘语音键长按"),
 }
@@ -25,7 +25,7 @@ class SteeringWheelKeyDetector(
     private val scheduler: KeyTimerScheduler? = null,
     private val doubleClickWindowMs: Long = 550L,
     private val longPressMs: Long = 650L,
-    private val cooldownMs: Long = 1200L,
+    private val cooldownMs: Long = 600L,
     private val onTakeover: (SteeringTriggerReason, Int) -> Unit,
     private val onKeyLearned: (Int) -> Unit = {},
 ) {
@@ -45,7 +45,7 @@ class SteeringWheelKeyDetector(
             if (field != value) clearGesture()
             field = value
         }
-    @Volatile var triggerMode = SteeringTriggerMode.DOUBLE_OR_LONG
+    @Volatile var triggerMode = SteeringTriggerMode.SHORT_TAKEOVER
         @Synchronized set(value) {
             if (field != value) clearGesture()
             field = value
@@ -81,7 +81,7 @@ class SteeringWheelKeyDetector(
         if (keyCode <= 0) return false
         val learned = learnedKeyCode
         if (learned <= 0) return keyCode in DEFAULT_VOICE_KEYCODES
-        // Learning CAN 582 must still allow interception of the matching system event.
+        // Learning CAN 582 must still recognize the matching system event.
         return keyCode == learned || (learned in S56_VOICE_CODES && keyCode in S56_VOICE_CODES)
     }
 
@@ -108,31 +108,38 @@ class SteeringWheelKeyDetector(
         }
         if (!matchesTargetKey(keyCode)) return false
         val current = down
+        val shortMode = triggerMode == SteeringTriggerMode.SHORT_TAKEOVER
         if (current != null) {
             if (state == HwKeyState.PRESS) return current.consumed // Repeat or mirrored DOWN.
-            if (!current.consumed && (state == HwKeyState.LONG_PRESS || nowMs - current.downAt >= longPressMs)) {
-                fire(current, SteeringTriggerReason.LONG_PRESS, nowMs)
+            val held = state == HwKeyState.LONG_PRESS || nowMs - current.downAt >= longPressMs
+            if (!current.consumed) {
+                if (shortMode && !held) fire(current, SteeringTriggerReason.SHORT_PRESS, nowMs)
+                if (!shortMode && held) fire(current, SteeringTriggerReason.LONG_PRESS, nowMs)
             }
+            // A CAN long-press summary ends this gesture even when the UP is still in flight.
             return finish(current, nowMs)
         }
-        val single = enabled && triggerMode == SteeringTriggerMode.SINGLE_TAKEOVER
         val last = previous
         val recent = last != null && nowMs - releasedAt in 0 until DUPLICATE_MS
-        if (state == HwKeyState.RELEASE) return single || (recent && last?.consumed == true)
+        if (state == HwKeyState.RELEASE) return recent && last?.consumed == true
 
         // A short-press summary may follow the raw press/release pair, or precede the Android DOWN.
         if (last != null && recent && (state == HwKeyState.SHORT_PRESS ||
                 (state == HwKeyState.LONG_PRESS && last.consumed) ||
                 (state == HwKeyState.PRESS && (last.code != keyCode || last.source != source) &&
                     nowMs - last.downAt in 0 until DUPLICATE_MS))) {
-            return last.consumed || single
+            return last.consumed
         }
         if (!enabled) return false
         val press = Press(keyCode, source, nowMs)
         down = press
+        if (shortMode) {
+            if (state == HwKeyState.PRESS) return false
+            if (state == HwKeyState.SHORT_PRESS) fire(press, SteeringTriggerReason.SHORT_PRESS, nowMs)
+            return finish(press, nowMs)
+        }
         when {
             state == HwKeyState.LONG_PRESS -> fire(press, SteeringTriggerReason.LONG_PRESS, nowMs)
-            single -> fire(press, SteeringTriggerReason.SINGLE_PRESS, nowMs)
             last != null && !last.consumed && nowMs - releasedAt in 0..doubleClickWindowMs ->
                 fire(press, SteeringTriggerReason.DOUBLE_CLICK, nowMs)
             state == HwKeyState.PRESS -> {
@@ -149,8 +156,8 @@ class SteeringWheelKeyDetector(
     }
 
     private fun fire(press: Press, reason: SteeringTriggerReason, now: Long) {
-        // Consume duplicates during cooldown too, otherwise the OEM assistant can still start.
-        press.consumed = true
+        // Short takeover must pass both DOWN and UP so the OEM long-press timer can stop.
+        press.consumed = reason != SteeringTriggerReason.SHORT_PRESS
         if (lastTrigger?.let { now - it < cooldownMs } == true) return
         lastTrigger = now
         onTakeover(reason, press.code)

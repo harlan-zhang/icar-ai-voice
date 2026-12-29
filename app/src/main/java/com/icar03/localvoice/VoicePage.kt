@@ -254,7 +254,7 @@ internal class VoicePage(private val host: MainActivity) {
             ConnectionPhase.CONNECTING -> "正在连接" to snapshot.detail
             ConnectionPhase.OFFLINE_FALLBACK -> "重新检查网络" to "当前离线，可使用文字和快捷组合"
             else -> when (state) {
-                DialState.LISTENING -> "正在聆听" to runtime.followUpHint.ifBlank { "说完后稍作停顿，或点按结束" }
+                DialState.LISTENING -> "正在聆听" to runtime.followUpHint.ifBlank { "说完自动识别 · 点按随时结束" }
                 DialState.SPEAKING -> "点按打断" to "小智正在播报"
                 else -> if (hasMic) "点按说话" to mode else "开启麦克风" to "授权后即可使用语音"
             }
