@@ -1,6 +1,7 @@
 package com.icar03.localvoice
 
 import android.content.SharedPreferences
+import com.icar03.localvoice.car.SteeringTriggerMode
 import com.icar03.localvoice.overlay.MicPosition
 import com.icar03.localvoice.overlay.placeMic
 import com.icar03.localvoice.xiaozhi.XiaozhiOtaClient
@@ -10,6 +11,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class BindingAndOverlayTest {
+    @Test fun steeringModeAndLearnedCodePersistAndCanReturnToDefaults() {
+        val store = memoryPreferences()
+        val prefs = AppPrefs(store)
+        assertEquals(SteeringTriggerMode.DOUBLE_OR_LONG, prefs.steeringTriggerMode)
+        prefs.steeringTriggerMode = SteeringTriggerMode.SINGLE_TAKEOVER
+        prefs.learnedSteeringKeyCode = 502
+        val restored = AppPrefs(store)
+        assertEquals(SteeringTriggerMode.SINGLE_TAKEOVER, restored.steeringTriggerMode)
+        assertEquals(502, restored.learnedSteeringKeyCode)
+        restored.learnedSteeringKeyCode = -1
+        store.edit().putString("steering_trigger_mode", "unknown").apply()
+        assertEquals(SteeringTriggerMode.DOUBLE_OR_LONG, prefs.steeringTriggerMode)
+        assertEquals(-1, prefs.learnedSteeringKeyCode)
+    }
+
     @Test fun resetReplacesBothIdsAndRemovesOnlyWebSocketCredentials() {
         val prefs = memoryPreferences()
         val ota = XiaozhiOtaClient(prefs)

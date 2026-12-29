@@ -144,7 +144,7 @@ class FloatingMicService : Service() {
         getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
         return Notification.Builder(this, CHANNEL_ID)
             .setContentTitle("iCAR 小智语音就绪")
-            .setContentText("点击悬浮麦或双击/长按方向盘语音键说话")
+            .setContentText("点击悬浮麦或使用已设置的方向盘语音键说话")
             .setSmallIcon(android.R.drawable.ic_btn_speak_now)
             .build()
     }

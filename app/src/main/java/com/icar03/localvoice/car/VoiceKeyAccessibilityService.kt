@@ -1,23 +1,22 @@
 package com.icar03.localvoice.car
 
 import android.accessibilityservice.AccessibilityService
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import com.icar03.localvoice.VoiceAssistantRuntime
 
-/**
- * Optional AccessibilityService for iCAR 03 steering wheel voice button takeover:
- * 1. Captures Android KeyEvents (fallback / companion to VirtualCarService HW_KEY_INPUT #551)
- * 2. Dismisses OEM voice overlay via GLOBAL_ACTION_BACK when double-click/long-press triggers Xiaozhi
- */
+/** Android key filtering complements the read-only CAN event stream. */
 class VoiceKeyAccessibilityService : AccessibilityService() {
-
     companion object {
         private const val TAG = "VoiceKeyA11y"
         private val OEM_SPEECH_PACKAGES = setOf(
             "com.mengbo.speechagent",
             "com.mengbo.mbspeechserver",
+            "com.mengbo.aiservice",
+            "com.chery.speech",
             "com.tencent.wecarspeech",
         )
 
@@ -25,18 +24,24 @@ class VoiceKeyAccessibilityService : AccessibilityService() {
         var instance: VoiceKeyAccessibilityService? = null
             private set
 
-        @Volatile
-        var lastForegroundPackage: String = ""
-            private set
-
         fun dismissOemVoiceIfVisible(): Boolean {
             val svc = instance ?: return false
-            if (lastForegroundPackage in OEM_SPEECH_PACKAGES) {
-                Log.i(TAG, "Dismissing OEM voice overlay ($lastForegroundPackage) via BACK")
-                return svc.performGlobalAction(GLOBAL_ACTION_BACK)
-            }
-            return false
+            val dismissed = svc.dismissIfSpeechWindow()
+            // The OEM overlay can appear after the CAN callback. Check the foreground again.
+            svc.handler.removeCallbacks(svc.retry)
+            svc.handler.postDelayed(svc.retry, 150L)
+            return dismissed
         }
+    }
+
+    private val handler = Handler(Looper.getMainLooper())
+    private val retry = Runnable { if (instance === this) dismissIfSpeechWindow() }
+    private var foregroundPackage = ""
+
+    private fun dismissIfSpeechWindow(): Boolean {
+        if (foregroundPackage !in OEM_SPEECH_PACKAGES) return false
+        Log.i(TAG, "Dismissing OEM voice overlay ($foregroundPackage) via BACK")
+        return performGlobalAction(GLOBAL_ACTION_BACK)
     }
 
     override fun onServiceConnected() {
@@ -46,32 +51,23 @@ class VoiceKeyAccessibilityService : AccessibilityService() {
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        val pkg = event?.packageName?.toString() ?: return
-        if (pkg.isNotEmpty()) {
-            lastForegroundPackage = pkg
+        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            foregroundPackage = event.packageName?.toString().orEmpty()
         }
     }
 
     override fun onKeyEvent(event: KeyEvent?): Boolean {
         if (event == null) return false
-        val isDown = when (event.action) {
-            KeyEvent.ACTION_DOWN -> true
-            KeyEvent.ACTION_UP -> false
-            else -> return false
-        }
-        val runtime = VoiceAssistantRuntime.get(this)
-        val handled = runtime.steeringKeyDetector.onKeyEdge(isDown, event.keyCode, event.eventTime)
-        if (handled) {
-            Log.i(TAG, "Intercepted steering key via A11y: keyCode=${event.keyCode} down=$isDown")
-        }
-        return handled
+        return VoiceAssistantRuntime.get(this).dispatchSteeringKey(event, SteeringKeySource.ACCESSIBILITY)
     }
 
     override fun onInterrupt() {
-        // No-op
+        handler.removeCallbacks(retry)
+        foregroundPackage = ""
     }
 
     override fun onDestroy() {
+        handler.removeCallbacks(retry)
         if (instance === this) instance = null
         super.onDestroy()
     }

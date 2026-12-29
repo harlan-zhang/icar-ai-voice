@@ -168,7 +168,7 @@ class ConnectionSupervisor(
         publish(
             ConnectionSnapshot(
                 phase = ConnectionPhase.READY,
-                detail = "小智已就绪 · 点击或方向盘双击/长按即说",
+                detail = "小智已就绪 · 点击或使用方向盘语音键说话",
             )
         )
         if (otaClient.getCachedWsUrl().isBlank() || otaClient.getCachedWsToken().isBlank()) {

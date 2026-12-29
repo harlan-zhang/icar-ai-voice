@@ -9,6 +9,31 @@ import android.util.Log
 import com.chery.canmanager.interfaces.ICanFuncLister
 import com.chery.canmanager.interfaces.IVirturalCarProperty
 
+enum class HwKeyState { PRESS, RELEASE, SHORT_PRESS, LONG_PRESS }
+
+data class HwKeyEdge(val keyCode: Int, val state: HwKeyState)
+
+/** Chery reports [code, state], while AAOS reports [action, code]. */
+internal fun parseHwKeyInput(values: List<Any?>): HwKeyEdge? {
+    fun intAt(index: Int): Int? {
+        val number = values.getOrNull(index) as? Number ?: return null
+        return number.toInt().takeIf { it.toDouble() == number.toDouble() }
+    }
+    val first = intAt(0) ?: return null
+    val second = intAt(1) ?: return null
+    if (first in 0..1 && second > 1) {
+        return HwKeyEdge(second, if (first == 0) HwKeyState.PRESS else HwKeyState.RELEASE)
+    }
+    if (first <= 1) return null
+    return HwKeyEdge(first, when (second) {
+        1 -> HwKeyState.PRESS
+        0 -> HwKeyState.RELEASE
+        2 -> HwKeyState.SHORT_PRESS
+        3 -> HwKeyState.LONG_PRESS
+        else -> return null
+    })
+}
+
 interface VirtualCarTransport {
     fun isConnected(): Boolean
     fun getInt(signalId: Int, area: Int): Int
@@ -21,12 +46,12 @@ interface VirtualCarTransport {
 /**
  * AIDL client to iCAR 03 com.chery.virtualcarservice/.virtualcar.VirtualCarService.
  * Supports both direct control read/write AND subscribing to HW_KEY_INPUT (#551)
- * for steering wheel voice key double-click / long-press takeover.
+ * for steering wheel voice key events.
  */
 class BinderVirtualCarTransport(
     private val context: Context,
     private val onConnectionChanged: () -> Unit,
-    private val onHwKeyEvent: (isDown: Boolean, keyCode: Int) -> Unit = { _, _ -> },
+    private val onHwKeyEvent: (HwKeyEdge) -> Unit = {},
 ) : VirtualCarTransport {
 
     companion object {
@@ -42,24 +67,23 @@ class BinderVirtualCarTransport(
     @Volatile
     private var bound = false
 
+    private fun dispatchKey(edge: HwKeyEdge) {
+        Log.i(TAG, "source=CAN#551 keyCode=${edge.keyCode} state=${edge.state}")
+        onHwKeyEvent(edge)
+    }
+
     private val hwKeyListener = object : ICanFuncLister.Stub() {
         override fun onFuncChange(signalId: Int, area: Int, value: String?) {}
 
         override fun onFuncChangeArray(signalId: Int, area: Int, value: MutableList<Any?>?) {
-            if (signalId != SIG_HW_KEY_INPUT || value == null || value.size < 2) return
-            val action = (value[0] as? Number)?.toInt() ?: return
-            val keyCode = (value[1] as? Number)?.toInt() ?: return
-            // AAOS HW_KEY_INPUT: action 0 = ACTION_DOWN, 1 = ACTION_UP
-            if (action == 0 || action == 1) {
-                onHwKeyEvent(action == 0, keyCode)
-            }
+            if (signalId != SIG_HW_KEY_INPUT || value == null) return
+            parseHwKeyInput(value)?.let(::dispatchKey)
         }
 
         override fun onFuncChangeIds(signalIds: MutableList<Any?>?, area: Int, values: MutableList<Any?>?) {}
         override fun onFuncChangeInt(signalId: Int, area: Int, value: Int) {
             if (signalId == SIG_HW_KEY_INPUT && value > 0) {
-                onHwKeyEvent(true, value)
-                onHwKeyEvent(false, value)
+                dispatchKey(HwKeyEdge(value, HwKeyState.SHORT_PRESS))
             }
         }
         override fun onFuncChangeBoolean(signalId: Int, area: Int, value: Boolean) {}

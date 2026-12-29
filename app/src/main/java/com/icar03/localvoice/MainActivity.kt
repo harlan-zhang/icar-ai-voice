@@ -9,12 +9,14 @@ import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup.LayoutParams.MATCH_PARENT
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import com.icar03.localvoice.car.SteeringKeySource
 import com.icar03.localvoice.car.VoiceVehicleExecutor
 import com.icar03.localvoice.map.DeviceLocation
 import com.icar03.localvoice.model.ActionExecutionResult
@@ -107,7 +109,11 @@ class MainActivity : Activity(), RuntimeUiObserver {
         settings?.refreshKeys()
     }
 
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        runtime.dispatchSteeringKey(event, SteeringKeySource.ACTIVITY) || super.dispatchKeyEvent(event)
+
     override fun onStop() {
+        runtime.steeringKeyDetector.stopLearning()
         stopTheme?.invoke()
         stopTheme = null
         deviceLocation.pause()
@@ -186,6 +192,7 @@ class MainActivity : Activity(), RuntimeUiObserver {
     }
 
     internal fun render() {
+        if (tab != Tab.SETTINGS || setting != Setting.WAKE) runtime.steeringKeyDetector.stopLearning()
         if (renderedPalette !== Ink) applyAppearance()
         root.background = GlacierBackground(setupStep == 0 && tab == Tab.VOICE)
         setup = null

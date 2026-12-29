@@ -3,6 +3,7 @@ package com.icar03.localvoice
 import android.content.Context
 import android.content.SharedPreferences
 import android.media.MediaRecorder
+import com.icar03.localvoice.car.SteeringTriggerMode
 import com.icar03.localvoice.model.VehicleCapabilities
 import com.icar03.localvoice.ui.ThemeMode
 
@@ -40,6 +41,7 @@ class AppPrefs internal constructor(private val sp: SharedPreferences) {
         private const val KEY_SAFETY_GUARD = "safety_guard"
         private const val KEY_SENSITIVE_CONFIRM = "sensitive_confirm"
         private const val KEY_STEERING_TAKEOVER = "steering_takeover"
+        private const val KEY_STEERING_MODE = "steering_trigger_mode"
         private const val KEY_LEARNED_KEYCODE = "learned_keycode"
         private const val KEY_AUDIO_SOURCE = "audio_source"
         private const val KEY_DRY_RUN_MODE = "dry_run_mode" // -1=auto, 0=live, 1=dry
@@ -117,6 +119,13 @@ class AppPrefs internal constructor(private val sp: SharedPreferences) {
     var steeringTakeoverEnabled: Boolean
         get() = sp.getBoolean(KEY_STEERING_TAKEOVER, true)
         set(v) = sp.edit().putBoolean(KEY_STEERING_TAKEOVER, v).apply()
+
+    var steeringTriggerMode: SteeringTriggerMode
+        get() {
+            val saved = sp.getString(KEY_STEERING_MODE, null)
+            return SteeringTriggerMode.entries.firstOrNull { it.name == saved } ?: SteeringTriggerMode.DOUBLE_OR_LONG
+        }
+        set(value) = sp.edit().putString(KEY_STEERING_MODE, value.name).apply()
 
     var learnedSteeringKeyCode: Int
         get() = sp.getInt(KEY_LEARNED_KEYCODE, -1)

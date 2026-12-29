@@ -9,6 +9,9 @@ import android.net.Uri
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
+import android.widget.Button
+import com.icar03.localvoice.car.SteeringTriggerMode
+import com.icar03.localvoice.car.SteeringWheelKeyDetector
 import com.icar03.localvoice.car.VoiceKeyAccessibilityService
 import com.icar03.localvoice.model.VehicleCapabilities
 import com.icar03.localvoice.model.VehicleTrimPreset
@@ -28,6 +31,7 @@ internal class SettingsPage(private val host: MainActivity) {
     private var displayedBinding = host.prefs.xiaozhiBound
     private var overlaySwitch: Switch? = null
     private val keyInfo = host.note("")
+    private var recordKey: Button? = null
     private val overlay = host.button("") { toggleMic() }
     private val accessibility = host.button("") { openSystem(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
     private val content = host.column()
@@ -180,15 +184,22 @@ internal class SettingsPage(private val host: MainActivity) {
     }
 
     private fun wake() = with(host) {
-        section("方向盘语音键", "单击使用原车语音，双击或长按 0.65 秒唤醒小智。", R.drawable.ic_wheel)
-        content.put(toggle("接管双击和长按", prefs.steeringTakeoverEnabled, runtime::updateSteeringTakeover), gap = 10)
-        content.put(keyInfo)
+        section("方向盘语音键", "默认双击或长按 0.65 秒唤醒小智。开启无障碍可拦截系统按键，并在接管时尝试关闭原车语音。", R.drawable.ic_wheel)
+        content.put(toggle("启用方向盘语音键接管", prefs.steeringTakeoverEnabled, runtime::updateSteeringTakeover), gap = 10)
+        options(prefs.steeringTriggerMode, SteeringTriggerMode.entries.map { it to it.label }, runtime::updateSteeringMode)
+        content.put(accessibility, gap = 12)
+        content.put(keyInfo, gap = 14)
         content.put(row().apply {
-            flex(button("录制按键") {
-                runtime.steeringKeyDetector.startLearning()
-                keyInfo.text = "等待录制，请按一下方向盘语音键"
-            })
-            flex(accessibility, 10)
+            flex(button("录制按键", Ink.action) {
+                val detector = runtime.steeringKeyDetector
+                if (detector.isLearning()) detector.stopLearning() else detector.startLearning()
+                refreshKeys()
+            }.also { recordKey = it })
+            flex(button("恢复默认") {
+                runtime.restoreSteeringKeys()
+                refreshKeys()
+                toast("已恢复默认方向盘语音键")
+            }, 10)
         }, gap = 14)
         section("全局悬浮麦", "在导航等应用上方显示可拖动的语音入口。")
         content.put(overlay, gap = 12)
@@ -237,8 +248,14 @@ internal class SettingsPage(private val host: MainActivity) {
     fun refreshKeys() = with(host) {
         overlaySwitch?.isChecked = FloatingMicService.isRunning
         val key = prefs.learnedSteeringKeyCode
-        keyInfo.text = if (key > 0) "已录制键值 $key" else "当前使用默认语音键（231 / 219 / 84）"
-        accessibility.text = if (VoiceKeyAccessibilityService.instance == null) "开启无障碍防抢麦" else "无障碍已开启"
+        val learning = runtime.steeringKeyDetector.isLearning()
+        recordKey?.text = if (learning) "取消录制" else "录制按键"
+        keyInfo.text = when {
+            learning -> "等待录制，请按一下方向盘语音键（支持 CAN 582 / 系统 231）"
+            key > 0 -> "已录制方向盘语音键 $key"
+            else -> "默认语音键（${SteeringWheelKeyDetector.DEFAULT_VOICE_KEYCODES.joinToString(" / ")}）"
+        }
+        accessibility.text = if (VoiceKeyAccessibilityService.instance == null) "无障碍未开启 · 点此开启" else "无障碍已开启 · 管理"
         overlay.text = if (FloatingMicService.isRunning) "关闭悬浮麦" else "开启悬浮麦"
     }
 

@@ -4,12 +4,18 @@ import android.content.Context
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.util.Log
+import android.view.KeyEvent
 import com.icar03.localvoice.car.AmapNavigator
 import com.icar03.localvoice.car.BinderVirtualCarTransport
 import com.icar03.localvoice.car.CapabilityAutoDetectResult
+import com.icar03.localvoice.car.HwKeyEdge
+import com.icar03.localvoice.car.HwKeyState
 import com.icar03.localvoice.car.KeyTimerScheduler
+import com.icar03.localvoice.car.SteeringKeySource
+import com.icar03.localvoice.car.SteeringTriggerMode
 import com.icar03.localvoice.car.SteeringTriggerReason
 import com.icar03.localvoice.car.SteeringWheelKeyDetector
 import com.icar03.localvoice.car.VehicleCapabilityAutoDetector
@@ -80,7 +86,7 @@ interface RuntimeUiObserver {
  * Unified singleton runtime for v1.0.0:
  * - Automatic Xiaozhi cloud connection & reconnect (ConnectionSupervisor)
  * - Device-side MCP car control + OEM native Amap navigation + driving safety guard
- * - Steering wheel double-click & long-press takeover (HW_KEY_INPUT #551 + A11y)
+ * - Steering wheel takeover (HW_KEY_INPUT #551, accessibility and foreground dispatch)
  * - Automatic offline multi-command rule fallback when disconnected
  */
 class VoiceAssistantRuntime private constructor(private val appContext: Context) {
@@ -141,18 +147,37 @@ class VoiceAssistantRuntime private constructor(private val appContext: Context)
         onTakeover = { reason, keyCode -> handleSteeringTakeover(reason, keyCode) },
         onKeyLearned = { keyCode ->
             prefs.learnedSteeringKeyCode = keyCode
-            addLog("已成功录制方向盘语音键：keyCode=$keyCode（双击或长按均可唤醒小智）")
+            addLog("已录制方向盘语音键 $keyCode")
             mainHandler.post { observers.forEach { it.onSteeringKeyLearned(keyCode) } }
         },
     ).apply {
         enabled = prefs.steeringTakeoverEnabled
+        triggerMode = prefs.steeringTriggerMode
         learnedKeyCode = prefs.learnedSteeringKeyCode
     }
 
     val virtualCar = BinderVirtualCarTransport(appContext, onConnectionChanged = {
         observers.forEach { it.onVehicleConnectionChanged() }
-    }) { isDown, keyCode ->
-        steeringKeyDetector.onKeyEdge(isDown, keyCode, System.currentTimeMillis())
+    }) { edge ->
+        mainHandler.post { handleSteeringInput(edge, SteeringKeySource.CAN) }
+    }
+
+    internal fun dispatchSteeringKey(event: KeyEvent, source: SteeringKeySource): Boolean {
+        val state = when (event.action) {
+            KeyEvent.ACTION_DOWN -> HwKeyState.PRESS
+            KeyEvent.ACTION_UP -> HwKeyState.RELEASE
+            else -> return false
+        }
+        return handleSteeringInput(HwKeyEdge(event.keyCode, state), source)
+    }
+
+    private fun handleSteeringInput(edge: HwKeyEdge, source: SteeringKeySource): Boolean {
+        val detector = steeringKeyDetector
+        if (edge.keyCode <= 0 || (!detector.isLearning() && !detector.matchesTargetKey(edge.keyCode))) return false
+        // Use the same monotonic clock for Binder and both Android dispatch paths.
+        val handled = detector.onInput(edge, source, SystemClock.uptimeMillis())
+        addLog("source=${source.label} keyCode=${edge.keyCode} state=${edge.state} handled=$handled")
+        return handled
     }
 
     val executor = VoiceVehicleExecutor(
@@ -332,6 +357,17 @@ class VoiceAssistantRuntime private constructor(private val appContext: Context)
     fun updateSteeringTakeover(enabled: Boolean) {
         prefs.steeringTakeoverEnabled = enabled
         steeringKeyDetector.enabled = enabled
+    }
+
+    fun updateSteeringMode(mode: SteeringTriggerMode) {
+        prefs.steeringTriggerMode = mode
+        steeringKeyDetector.triggerMode = mode
+    }
+
+    fun restoreSteeringKeys() {
+        steeringKeyDetector.restoreDefaults()
+        prefs.learnedSteeringKeyCode = steeringKeyDetector.learnedKeyCode
+        addLog("已恢复默认方向盘语音键")
     }
 
     fun updateVehicleCapabilities(caps: VehicleCapabilities, manualOverride: Boolean = true) {
