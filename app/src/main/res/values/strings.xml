@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">iCAR 小智语音</string>
+    <string name="place_search_provider">联网搜索 · %1$s</string>
+    <string name="selected_count">已选 %1$d 项动作</string>
+    <string name="accessibility_service_label">iCAR 小智方向盘按键接管</string>
+    <string name="accessibility_service_desc">用于监听方向盘语音键双击/长按并接管唤醒小智，同时可自动关闭误弹出的原车语音窗口。</string>
+</resources>

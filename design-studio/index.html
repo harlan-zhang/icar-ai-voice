@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>iCAR 小智语音 · 设计工作台</title>
+  <link rel="icon" href="favicon.svg">
+  <link rel="stylesheet" href="font.css">
+  <link rel="stylesheet" href="studio.css">
+  <link rel="stylesheet" href="cockpit.css">
+  <script defer src="art.js"></script>
+  <script defer src="studio.js"></script>
+  <script defer src="cockpit.js"></script>
+  <script defer src="gallery.js"></script>
+</head>
+<body>
+<header>
+  <div class="top">
+    <h1><a href="#mic"><img width="33" height="35" src="mark.svg" alt="">iCAR 小智语音</a><span>设计工作台</span></h1>
+    <nav aria-label="工作区">
+      <a href="#mic" data-icon="mic">麦克风</a>
+      <a href="#logo" data-icon="logo">Logo 工坊</a>
+      <a href="#car" data-icon="car">车机原型</a>
+      <a href="#gallery" data-icon="image">概念画廊</a>
+    </nav>
+    <div class="device" data-icon="screen">iCAR 03</div>
+  </div>
+</header>
+<main>
+  <aside id="directions">
+    <h2>设计方案</h2>
+    <div id="themes"></div>
+  </aside>
+  <section id="mic" aria-label="麦克风设计器">
+    <div class="editor">
+      <div class="stage" id="dial-stage">
+        <div class="bar"><h2><i class="live"></i>实时预览</h2><button data-enlarge="dial-stage" class="square" data-icon="expand" aria-label="放大预览"></button></div>
+        <div class="dial-space">
+          <button class="dial" id="designer-dial"><canvas></canvas></button>
+          <strong id="prompt" aria-live="polite"></strong>
+        </div>
+        <div class="sim">
+          <div id="states" class="segments"></div>
+          <label class="rms"><span>模拟人声 <small>RMS</small></span><input id="rms" type="range" min="0" max="100" value="52"><output for="rms"></output></label>
+        </div>
+      </div>
+    </div>
+    <aside class="inspector">
+      <div class="bar"><h2>外观参数</h2><button id="reset" class="quiet" data-icon="undo">重置</button></div>
+      <div id="sliders"></div>
+      <label class="tone">主色调<span><input id="tone" type="color"><output for="tone"></output></span></label>
+      <section class="tokens">
+        <div class="bar"><h2>Android 参数</h2><button id="details" class="quiet" data-icon="code">查看代码</button></div>
+        <div id="ink"></div>
+        <button id="copy-kt" class="primary ts-button" data-icon="copy">复制 Kotlin 参数</button>
+      </section>
+    </aside>
+  </section>
+  <section id="logo" aria-label="Logo 设计工坊" hidden>
+    <div class="stage">
+      <div class="bar"><h2>图标预览</h2><div id="grounds" class="segments"></div></div>
+      <div id="proof"></div>
+      <div id="sizes" class="segments"></div>
+    </div>
+    <aside class="inspector">
+      <h2>标志变体</h2>
+      <div id="variants"></div>
+      <p id="rationale"></p>
+      <div class="exports">
+        <button data-export="copy" class="primary" data-icon="copy">复制 SVG</button>
+        <button data-export="svg" data-icon="download">导出 SVG</button>
+        <button data-export="xml" data-icon="download">导出 Android XML</button>
+      </div>
+    </aside>
+  </section>
+  <section id="car" hidden aria-label="车机原型">
+    <div class="bar"><h2>分屏预览 <small>1230 × 810</small></h2><span>本地模拟，不连接车辆</span><button class="square" data-enlarge="car" data-icon="expand" aria-label="放大原型"></button></div>
+    <div id="display"><div id="screen"></div></div>
+  </section>
+  <section id="gallery" hidden aria-label="AI 概念画廊">
+    <div class="bar"><h2>AI 概念稿对比</h2><div id="categories" class="segments"></div></div>
+    <div id="plates"></div>
+    <p id="progress" aria-live="polite"></p>
+  </section>
+</main>
+<footer><a href="#mic"><img src="mark.svg" alt="" width="16" height="17">小智语音设计工作台</a> v1.0.0</footer>
+<dialog id="source">
+  <div class="bar"><h2>Kotlin 参数</h2><button class="square" data-icon="close" aria-label="关闭"></button></div>
+  <pre tabindex="0"></pre>
+  <button class="primary" data-icon="copy">复制代码</button>
+</dialog>
+<dialog id="viewer">
+  <div class="bar"><h2></h2><button id="zoom" data-icon="expand">原图</button><button class="square" data-icon="close" aria-label="关闭"></button></div>
+  <div id="picture"></div>
+  <div id="compare" class="segments"></div>
+</dialog>
+<div id="notice" role="status"></div>
+</body>
+</html>
