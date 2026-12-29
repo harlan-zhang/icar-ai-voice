@@ -29,6 +29,7 @@ internal enum class Tab(val title: String, val symbol: Int) {
     SCENES("快捷组合", R.drawable.ic_scenes),
     PLACES("常用地点", R.drawable.ic_pin),
     SETTINGS("设置", R.drawable.ic_settings),
+    SPONSOR("赞助支持", R.drawable.ic_sponsor),
 }
 
 class MainActivity : Activity(), RuntimeUiObserver {
@@ -63,11 +64,20 @@ class MainActivity : Activity(), RuntimeUiObserver {
     private var connection: TextView? = null
     private var environment: TextView? = null
 
+    private var stopTheme: (() -> Unit)? = null
+    private var renderedPalette: Palette? = null
+
+    private fun applyAppearance() {
+        setTheme(if (Ink.day) android.R.style.Theme_Material_Light_NoActionBar else android.R.style.Theme_Material_NoActionBar)
+        window.themeBars()
+        renderedPalette = Ink
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.statusBarColor = Ink.canvas
-        window.navigationBarColor = Ink.rail
-        root = FrameLayout(this).apply { background = GlacierBackground() }
+        AppTheme.apply(prefs.themeMode)
+        applyAppearance()
+        root = FrameLayout(this)
         setContentView(root)
         accepted = prefs.disclaimerAccepted
         if (!accepted) setupStep = 1
@@ -78,6 +88,12 @@ class MainActivity : Activity(), RuntimeUiObserver {
 
     override fun onStart() {
         super.onStart()
+        AppTheme.apply(prefs.themeMode)
+        if (renderedPalette !== Ink) render()
+        stopTheme = AppTheme.observe(this) {
+            draftCursor = voice?.cursor()
+            render()
+        }
         deviceLocation.refresh()
         runtime.addObserver(this)
         if (setupStep == 0 && !runtime.xiaozhiClient.isConnected() &&
@@ -92,6 +108,8 @@ class MainActivity : Activity(), RuntimeUiObserver {
     }
 
     override fun onStop() {
+        stopTheme?.invoke()
+        stopTheme = null
         deviceLocation.pause()
         runtime.removeObserver(this)
         super.onStop()
@@ -168,6 +186,8 @@ class MainActivity : Activity(), RuntimeUiObserver {
     }
 
     internal fun render() {
+        if (renderedPalette !== Ink) applyAppearance()
+        root.background = GlacierBackground(setupStep == 0 && tab == Tab.VOICE)
         setup = null
         voice = null
         settings = null
@@ -181,104 +201,125 @@ class MainActivity : Activity(), RuntimeUiObserver {
     }
 
     private fun shell(): View {
-        val page = column().pad(inset, if (compact) 6 else 12)
-        val title = if (tab == Tab.VOICE) "小智语音" else tab.title
+        val page = column().pad(inset, if (compact) 6 else inset)
+        page.clipChildren = false
         val header = row()
         val narrow = !wide && screenWidth / resources.configuration.fontScale < 365
-        val heading = label(title, if (compact) 21 else 27, bold = true)
+        val heading = label(tab.title, if (compact) 21 else 28, bold = true)
         if (narrow) page.put(heading) else header.flex(heading)
-        connection = label("", noteSp).tappable(Color.TRANSPARENT) {
+        connection = label("", 14, bold = true).tappable(Color.TRANSPARENT, 99) {
             when (runtime.supervisor.snapshot.phase) {
                 ConnectionPhase.UNBOUND, ConnectionPhase.ACTIVATING -> bindDevice()
                 ConnectionPhase.OFFLINE_FALLBACK -> runtime.supervisor.refreshReadyState()
                 else -> toast(runtime.supervisor.snapshot.detail)
             }
-        }.apply { gravity = Gravity.CENTER }.pad(if (compact) 6 else 14, 0)
+        }.apply { gravity = Gravity.CENTER; minimumHeight = dp(36) }.pad(if (compact) 8 else 14, 7)
         if (narrow) header.flex(connection!!) else header.put(connection!!)
-        environment = label("", noteSp, bold = true).pad(if (compact) 8 else 14, 7)
-        header.put(environment!!, gap = 6)
+        environment = label("", 14, bold = true).apply {
+            setOnClickListener { disclaimer() }
+        }.pad(if (compact) 8 else 14, 7)
+        header.put(environment!!, gap = if (compact) 6 else 12)
+        header.minimumHeight = dp(if (compact) 38 else 46)
         page.put(header)
         val body = when (tab) {
             Tab.VOICE -> VoicePage(this).also { voice = it }.build()
             Tab.SCENES -> scenesPage()
             Tab.PLACES -> placesPage()
             Tab.SETTINGS -> SettingsPage(this).also { settings = it }.build()
+            Tab.SPONSOR -> sponsorPage()
         }
-        page.flex(body, gap = if (compact) 4 else 14)
+        page.flex(body, gap = if (compact) 6 else if (roomy) 24 else 12)
         val nav = navigation()
         return if (wide) row().apply {
-            setPadding(dp(inset), 0, 0, 0)
-            val railWidth = when {
-                screenWidth >= 1050 -> (screenWidth / 7).coerceIn(154, 196)
-                screenHeight < 400 -> 122
-                else -> if (compact) 96 else 122
-            }
-            put(scroll(nav).apply { isFillViewport = false; isVerticalScrollBarEnabled = false }, railWidth)
+            put(scroll(nav).apply { isVerticalScrollBarEnabled = false }, if (compact) 92 else 124, -1)
             flex(page, fill = true)
         } else column().apply {
             flex(page)
-            rule()
             put(nav)
         }
     }
 
     private fun navigation(): LinearLayout {
-        val horizontalKeys = wide && (screenWidth >= 1050 || screenHeight < 400)
         val bar = (if (wide) column() else row()).apply {
             gravity = Gravity.CENTER
-            background = shape(Ink.rail, if (wide) 28 else 0, if (wide) Ink.glassEdge else Color.TRANSPARENT)
-            pad(if (wide) 8 else 4, if (compact) 6 else 12)
+            setBackgroundColor(Ink.rail)
+            pad(if (wide) if (compact) 6 else 14 else 0, if (roomy) 32 else 6)
         }
+        val short = screenHeight < 520
         if (wide) {
-            val logo = row().apply {
+            val logo = column().apply {
                 gravity = Gravity.CENTER
-                val size = if (compact) 26 else 36
+                val size = if (short) 26 else if (roomy) 48 else 36
                 put(icon(R.drawable.ic_brand_mark), size, size)
-                put(label("iCAR", if (compact) 16 else 22, bold = true).apply { letterSpacing = .04f }, gap = 5)
+                if (!short) put(label("iCAR 智语", if (compact) 14 else 16, bold = true).apply {
+                    gravity = Gravity.CENTER
+                }, gap = if (roomy) 8 else 4)
             }
-            bar.put(logo.pad(0, if (compact) 6 else 10))
+            bar.put(logo)
         }
         for (item in Tab.entries) {
+            if (wide && item == Tab.SETTINGS) {
+                bar.flex(column().apply {
+                    gravity = Gravity.CENTER
+                    minimumHeight = dp(if (short) 8 else 20)
+                    put(View(this@MainActivity).apply { setBackgroundColor(Ink.line) }, 64, 1)
+                })
+            }
             val active = item == tab
-            val color = if (active) Ink.mint else Ink.muted
-            val key = (if (horizontalKeys) row() else column()).apply {
+            val color = if (active) Ink.action else Ink.muted
+            val key = column().apply {
                 gravity = Gravity.CENTER
                 contentDescription = item.title
                 isSelected = active
-                val size = if (compact) 22 else 27
+                val size = if (roomy) 28 else if (short) 20 else 24
                 put(icon(item.symbol, color), size, size)
-                val title = label(item.title, if (compact) 14 else if (horizontalKeys) 18 else 16, color, active)
-                title.gravity = Gravity.CENTER
-                put(title, gap = if (horizontalKeys) 9 else 4)
-            }.tappable(if (active) Ink.active else Color.TRANSPARENT, 18) {
+                val caption = if (wide) item.title else when (item) {
+                    Tab.VOICE -> "语音"
+                    Tab.SCENES -> "组合"
+                    Tab.PLACES -> "地点"
+                    Tab.SETTINGS -> "设置"
+                    Tab.SPONSOR -> "赞助"
+                }
+                put(label(caption, if (wide) 14 else 12, color, true).limit().apply {
+                    gravity = Gravity.CENTER
+                }, gap = if (roomy) 8 else 2)
+            }.tappable(if (active) Ink.selected else Color.TRANSPARENT, 22) {
                 if (!active) open(item)
             }
-            if (wide) {
-                val vertical = when {
-                    screenHeight < 400 -> 6
-                    compact -> 8
-                    horizontalKeys -> 22
-                    else -> 14
-                }
-                bar.put(key.pad(0, vertical), gap = if (compact) 4 else 12)
-            } else bar.flex(key.pad(0, 6))
+            key.minimumHeight = dp(when {
+                roomy -> 88
+                !wide -> 56
+                short -> 48
+                else -> 70
+            })
+            if (wide) bar.put(key, gap = when {
+                item == Tab.SETTINGS -> 0
+                item == Tab.VOICE && roomy -> 40
+                roomy -> 12
+                else -> 4
+            }) else bar.flex(key)
         }
         return bar
     }
 
     private fun refreshStatus(snap: ConnectionSnapshot) {
         val (status, tint) = when (snap.phase) {
-            ConnectionPhase.READY -> "语音就绪" to Ink.mint
-            ConnectionPhase.ONLINE -> (if (snap.mcpReady) "车控已就绪" else "对话中") to Ink.mint
+            ConnectionPhase.READY -> "语音就绪" to Ink.success
+            ConnectionPhase.ONLINE -> (if (snap.mcpReady) "车控已就绪" else "对话中") to Ink.success
             ConnectionPhase.CONNECTING -> "连接中" to Ink.blue
-            ConnectionPhase.OFFLINE_FALLBACK -> "离线" to Ink.amber
-            ConnectionPhase.UNBOUND -> "未绑定" to Ink.amber
-            ConnectionPhase.ACTIVATING -> "待激活" to Ink.amber
+            ConnectionPhase.OFFLINE_FALLBACK -> "离线" to Ink.sun
+            ConnectionPhase.UNBOUND -> "未绑定" to Ink.sun
+            ConnectionPhase.ACTIVATING -> "待激活" to Ink.sun
         }
         connection?.apply {
             text = status
             setTextColor(tint)
-            leading(R.drawable.ic_link, tint, 18)
+            val fill = when (tint) { Ink.success -> Ink.mint; Ink.blue -> Ink.sky; else -> Ink.honey }
+            background = shape(fill, 99)
+            val dot = shape(if (tint == Ink.success) Ink.ready else tint, 8)
+            dot.setBounds(0, 0, dp(8), dp(8))
+            setCompoundDrawablesRelative(dot, null, null, null)
+            compoundDrawablePadding = dp(8)
         }
         val dry = runtime.isEffectiveDryRun()
         environment?.apply {
@@ -287,11 +328,14 @@ class MainActivity : Activity(), RuntimeUiObserver {
                 runtime.virtualCar.isConnected() -> "实车控制"
                 else -> "实车未连接"
             }
-            background = shape(if (dry) Ink.key else Ink.active, 28)
-            setTextColor(if (dry) Ink.amber else Ink.mint)
+            background = shape(Ink.card, 99)
+            setTextColor(Ink.muted)
+            contentDescription = "$text，查看免责声明与行车安全须知"
+            leading(R.drawable.ic_shield, Ink.action, 18)
         }
         setup?.refresh(snap)
         voice?.refresh(snap)
+        settings?.refreshBinding()
     }
 
     internal fun talk() {

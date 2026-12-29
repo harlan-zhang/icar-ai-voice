@@ -45,7 +45,7 @@ private fun createMap(context: Context): MapView {
         setVerticalMapRepetitionEnabled(false)
         minZoomLevel = 3.0
         zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
-        overlayManager.tilesOverlay.loadingBackgroundColor = Ink.panel
+        overlayManager.tilesOverlay.loadingBackgroundColor = Ink.card
         overlayManager.tilesOverlay.loadingLineColor = Ink.line
         contentDescription = "地图，拖动平移，双指缩放，轻点标记位置"
     }
@@ -74,7 +74,7 @@ internal class PointMap(context: Context) : FrameLayout(context), MapEventsRecei
     }.pad(12, 8)
     private val retry = Runnable {
         loading.text = "地图未加载，点此重试"
-        loading.setTextColor(Ink.amber)
+        loading.setTextColor(Ink.danger)
         loading.setOnClickListener { waitForTiles(); map.invalidate() }
     }
 

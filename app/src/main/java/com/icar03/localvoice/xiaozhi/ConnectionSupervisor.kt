@@ -9,7 +9,6 @@ import android.os.Looper
 import android.util.Log
 import com.icar03.localvoice.AppPrefs
 import java.util.concurrent.Executors
-import java.util.concurrent.atomic.AtomicBoolean
 
 enum class ConnectionPhase {
     UNBOUND,
@@ -53,7 +52,8 @@ class ConnectionSupervisor(
         Thread(r, "xiaozhi-supervisor").apply { isDaemon = true }
     }
 
-    private val activationPolling = AtomicBoolean(false)
+    @Volatile private var generation = 0L
+    private var nextPoll: Runnable? = null
     private var networkCallbackRegistered = false
 
     @Volatile
@@ -76,7 +76,7 @@ class ConnectionSupervisor(
         }
 
         override fun onLost(network: Network) {
-            if (!isNetworkAvailable()) {
+            if (prefs.xiaozhiBound && !isNetworkAvailable()) {
                 publish(
                     ConnectionSnapshot(
                         phase = ConnectionPhase.OFFLINE_FALLBACK,
@@ -91,12 +91,17 @@ class ConnectionSupervisor(
         if (networkCallbackRegistered) return
         val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
         runCatching {
-            cm.registerDefaultNetworkCallback(networkCallback)
+            cm.registerDefaultNetworkCallback(networkCallback, mainHandler)
             networkCallbackRegistered = true
         }
     }
 
     fun markMcpReady() {
+        if (Looper.myLooper() != mainHandler.looper) {
+            mainHandler.post { markMcpReady() }
+            return
+        }
+        if (!prefs.xiaozhiBound) return
         mcpRegistered = true
         if (snapshot.phase == ConnectionPhase.ONLINE) {
             publish(snapshot.copy(mcpReady = true))
@@ -104,6 +109,11 @@ class ConnectionSupervisor(
     }
 
     fun onClientStateChanged(state: XiaozhiState) {
+        if (Looper.myLooper() != mainHandler.looper) {
+            mainHandler.post { if (client.state == state) onClientStateChanged(state) }
+            return
+        }
+        if (!prefs.xiaozhiBound && state != XiaozhiState.DISCONNECTED) return
         when (state) {
             XiaozhiState.CONNECTING -> {
                 publish(
@@ -162,8 +172,7 @@ class ConnectionSupervisor(
             )
         )
         if (otaClient.getCachedWsUrl().isBlank() || otaClient.getCachedWsToken().isBlank()) {
-            ioExecutor.execute {
-                val ota = otaClient.checkOta()
+            requestForBinding(otaClient::checkOta) { ota ->
                 if (ota.ok && ota.activation != null) {
                     prefs.xiaozhiBound = false
                     publish(
@@ -199,8 +208,7 @@ class ConnectionSupervisor(
             client.connect(cachedUrl, cachedToken, cachedVer, startListeningWhenReady = true)
             return
         }
-        ioExecutor.execute {
-            val ota = otaClient.checkOta()
+        requestForBinding(otaClient::checkOta) { ota ->
             if (ota.ok && ota.activation == null && ota.wsUrl.isNotBlank()) {
                 client.connect(ota.wsUrl, ota.wsToken, ota.wsVersion, startListeningWhenReady = true)
             } else {
@@ -218,8 +226,7 @@ class ConnectionSupervisor(
             client.connect(cachedUrl, cachedToken, cachedVer, startListeningWhenReady = false, initialTextUtterance = utterance)
             return
         }
-        ioExecutor.execute {
-            val ota = otaClient.checkOta()
+        requestForBinding(otaClient::checkOta) { ota ->
             if (ota.ok && ota.activation == null && ota.wsUrl.isNotBlank()) {
                 client.connect(ota.wsUrl, ota.wsToken, ota.wsVersion, startListeningWhenReady = false, initialTextUtterance = utterance)
             }
@@ -231,15 +238,14 @@ class ConnectionSupervisor(
      * every 3 seconds until bound, then transitions cleanly to READY (no idle goodbye!).
      */
     fun fetchActivationOrConnect(onActivatedCallback: (() -> Unit)? = null) {
-        activationPolling.set(false)
+        cancelActivationPolling()
         publish(
             ConnectionSnapshot(
                 phase = ConnectionPhase.CONNECTING,
                 detail = "正在获取小智配置与激活码…",
             )
         )
-        ioExecutor.execute {
-            val ota = otaClient.checkOta()
+        requestForBinding(otaClient::checkOta) { ota ->
             if (!ota.ok) {
                 onLog("OTA 获取失败：${ota.error}")
                 publish(
@@ -248,7 +254,7 @@ class ConnectionSupervisor(
                         detail = ota.error,
                     )
                 )
-                return@execute
+                return@requestForBinding
             }
 
             val act = ota.activation
@@ -267,56 +273,64 @@ class ConnectionSupervisor(
                 prefs.xiaozhiBound = true
                 onLog("✓ 小智设备已绑定，按需语音通道就绪")
                 refreshReadyState()
-                onActivatedCallback?.let { cb -> mainHandler.post(cb) }
+                onActivatedCallback?.invoke()
+            }
+        }
+    }
+
+    // Accept results on the main thread, serialized with cancellation and local identity reset.
+    private fun <T> requestForBinding(request: (XiaozhiIdentity) -> T, complete: (T) -> Unit) {
+        val ticket = generation
+        val identity = otaClient.getIdentity()
+        ioExecutor.execute {
+            if (ticket != generation || identity != otaClient.getIdentity()) return@execute
+            val result = request(identity)
+            mainHandler.post {
+                if (ticket == generation && identity == otaClient.getIdentity()) complete(result)
             }
         }
     }
 
     fun cancelActivationPolling() {
-        activationPolling.set(false)
+        generation++
+        nextPoll?.let(mainHandler::removeCallbacks)
+        nextPoll = null
     }
 
     private fun startActivationPolling(code: String, onActivatedCallback: (() -> Unit)?) {
-        activationPolling.set(true)
-        Thread {
-            try {
-                for (attempt in 1..100) {
-                    if (!activationPolling.get()) break
-                    val (pollState, msg) = otaClient.pollActivateOnce()
-                    when (pollState) {
+        var attempt = 0
+        val poll = object : Runnable {
+            override fun run() {
+                nextPoll = null
+                attempt++
+                requestForBinding(otaClient::pollActivateOnce) { (state, msg) ->
+                    when (state) {
                         ActivatePollState.ACTIVATED -> {
-                            activationPolling.set(false)
-                            prefs.xiaozhiBound = true
                             onLog("✓ $msg！刷新配置后即可随时点击说话")
-                            otaClient.checkOta()
-                            refreshReadyState()
-                            onActivatedCallback?.let { cb -> mainHandler.post(cb) }
-                            return@Thread
+                            requestForBinding(otaClient::checkOta) {
+                                prefs.xiaozhiBound = true
+                                refreshReadyState()
+                                onActivatedCallback?.invoke()
+                            }
+                            return@requestForBinding
                         }
-                        ActivatePollState.PENDING -> {
-                            publish(
-                                ConnectionSnapshot(
-                                    phase = ConnectionPhase.ACTIVATING,
-                                    activationCode = code,
-                                    detail = "等待 xiaozhi.me 绑定确认中…（第 $attempt 次轮询）",
-                                )
+                        ActivatePollState.PENDING -> publish(
+                            ConnectionSnapshot(
+                                phase = ConnectionPhase.ACTIVATING,
+                                activationCode = code,
+                                detail = "等待 xiaozhi.me 绑定确认中…（第 $attempt 次轮询）",
                             )
-                            Thread.sleep(3000)
-                        }
-                        ActivatePollState.FAILED -> {
-                            onLog("激活状态查询失败：$msg")
-                            Thread.sleep(5000)
-                        }
+                        )
+                        ActivatePollState.FAILED -> onLog("激活状态查询失败：$msg")
+                    }
+                    if (attempt < 100) {
+                        nextPoll = this
+                        mainHandler.postDelayed(this, if (state == ActivatePollState.PENDING) 3000L else 5000L)
                     }
                 }
-            } finally {
-                activationPolling.set(false)
             }
-        }.apply {
-            name = "xiaozhi-activate-poll"
-            isDaemon = true
-            start()
         }
+        poll.run()
     }
 
     fun isNetworkAvailable(): Boolean {
@@ -328,6 +342,6 @@ class ConnectionSupervisor(
 
     private fun publish(next: ConnectionSnapshot) {
         snapshot = next
-        mainHandler.post { onSnapshotChanged(next) }
+        mainHandler.post { if (snapshot === next) onSnapshotChanged(next) }
     }
 }

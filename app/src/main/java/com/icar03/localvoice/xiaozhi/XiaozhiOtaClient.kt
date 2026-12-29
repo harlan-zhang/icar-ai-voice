@@ -1,6 +1,7 @@
 package com.icar03.localvoice.xiaozhi
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.util.Log
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -43,7 +44,8 @@ enum class ActivatePollState {
  * Persists a stable Device-Id (MAC format) & Client-Id (UUID v4) and handles
  * Xiaozhi OTA bootstrap + xiaozhi.me 6-digit activation code flow.
  */
-class XiaozhiOtaClient(context: Context) {
+class XiaozhiOtaClient internal constructor(private val prefs: SharedPreferences) {
+    constructor(context: Context) : this(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE))
 
     companion object {
         private const val TAG = "XiaozhiOta"
@@ -61,21 +63,38 @@ class XiaozhiOtaClient(context: Context) {
         private val JSON_MEDIA = "application/json; charset=utf-8".toMediaType()
     }
 
-    private val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
     private val http = OkHttpClient.Builder()
         .connectTimeout(12, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(12, TimeUnit.SECONDS)
         .build()
 
+    private fun newDeviceId(previous: String? = null): String {
+        var next: String
+        do {
+            next = String.format(Locale.US, "02:ca:03:%02x:%02x:%02x",
+                Random.nextInt(256), Random.nextInt(256), Random.nextInt(256))
+        } while (next == previous)
+        return next
+    }
+
+    @Synchronized
+    fun resetBinding() {
+        val previous = prefs.getString(KEY_DEVICE_ID, null)
+        prefs.edit()
+            .remove(KEY_WS_URL)
+            .remove(KEY_WS_TOKEN)
+            .remove(KEY_WS_VERSION)
+            .putString(KEY_DEVICE_ID, newDeviceId(previous))
+            .putString(KEY_CLIENT_ID, UUID.randomUUID().toString())
+            .apply()
+    }
+
+    @Synchronized
     fun getIdentity(): XiaozhiIdentity {
         var deviceId = prefs.getString(KEY_DEVICE_ID, null)
         if (deviceId.isNullOrBlank()) {
-            // Locally-administered unicast MAC (02:ca:03:xx:xx:xx)
-            val b3 = Random.nextInt(0, 256)
-            val b4 = Random.nextInt(0, 256)
-            val b5 = Random.nextInt(0, 256)
-            deviceId = String.format(Locale.US, "02:ca:03:%02x:%02x:%02x", b3, b4, b5)
+            deviceId = newDeviceId()
             prefs.edit().putString(KEY_DEVICE_ID, deviceId).apply()
         }
         var clientId = prefs.getString(KEY_CLIENT_ID, null)
@@ -87,6 +106,7 @@ class XiaozhiOtaClient(context: Context) {
         return XiaozhiIdentity(deviceId = deviceId, clientId = clientId, otaUrl = otaUrl)
     }
 
+    @Synchronized
     fun setOtaUrl(url: String) {
         val clean = url.trim().ifBlank { DEFAULT_OTA_URL }
         prefs.edit().putString(KEY_OTA_URL, clean).apply()
@@ -96,8 +116,18 @@ class XiaozhiOtaClient(context: Context) {
     fun getCachedWsToken(): String = prefs.getString(KEY_WS_TOKEN, "").orEmpty()
     fun getCachedWsVersion(): Int = prefs.getInt(KEY_WS_VERSION, 1)
 
-    fun checkOta(): XiaozhiOtaResult {
-        val id = getIdentity()
+    @Synchronized
+    internal fun cacheWebSocket(id: XiaozhiIdentity, url: String, token: String, version: Int) {
+        // An in-flight bootstrap can finish after an unbind or OTA endpoint change.
+        if (id != getIdentity() || url.isBlank()) return
+        prefs.edit()
+            .putString(KEY_WS_URL, url)
+            .putString(KEY_WS_TOKEN, token)
+            .putInt(KEY_WS_VERSION, version)
+            .apply()
+    }
+
+    fun checkOta(id: XiaozhiIdentity = getIdentity()): XiaozhiOtaResult {
         val payload = JSONObject()
             .put("version", 2)
             .put("language", "zh-CN")
@@ -152,13 +182,7 @@ class XiaozhiOtaClient(context: Context) {
                 val wsToken = wsObj?.optString("token", "").orEmpty()
                 val wsVersion = wsObj?.optInt("version", 1)?.takeIf { it in 1..3 } ?: 1
 
-                if (wsUrl.isNotBlank()) {
-                    prefs.edit()
-                        .putString(KEY_WS_URL, wsUrl)
-                        .putString(KEY_WS_TOKEN, wsToken)
-                        .putInt(KEY_WS_VERSION, wsVersion)
-                        .apply()
-                }
+                cacheWebSocket(id, wsUrl, wsToken, wsVersion)
 
                 val actObj = root.optJSONObject("activation")
                 val activation = if (actObj != null && actObj.optString("code", "").isNotBlank()) {
@@ -186,8 +210,7 @@ class XiaozhiOtaClient(context: Context) {
         }
     }
 
-    fun pollActivateOnce(): Pair<ActivatePollState, String> {
-        val id = getIdentity()
+    fun pollActivateOnce(id: XiaozhiIdentity = getIdentity()): Pair<ActivatePollState, String> {
         val activateUrl = if (id.otaUrl.endsWith("/")) "${id.otaUrl}activate" else "${id.otaUrl}/activate"
         val req = Request.Builder()
             .url(activateUrl)

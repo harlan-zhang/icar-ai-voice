@@ -29,21 +29,40 @@ import com.icar03.localvoice.R
 import com.icar03.localvoice.model.VoiceShortcut
 import kotlin.math.roundToInt
 
-internal object Ink {
-    val canvas = 0xFF0B1220.toInt()
-    val rail = 0xFF132033.toInt()
-    val panel = 0xFF18273A.toInt()
-    val key = 0xFF22354D.toInt()
-    const val line = 0x26FFFFFF
-    val primary = 0xFFF2F9FF.toInt()
-    val muted = 0xFF9FB5C9.toInt()
-    val mint = 0xFF6BE6FA.toInt()
-    val active = 0xFF1D435C.toInt()
-    val blue = 0xFF539BFF.toInt()
-    val rose = 0xFFE19BF8.toInt()
-    val amber = 0xFFFFCA89.toInt()
-    val onAccent = 0xFF071622.toInt()
-    const val glassEdge = 0x28FFFFFF
+private object Fonts {
+    private var regular: Typeface? = null
+    private var semibold: Typeface? = null
+
+    @Synchronized
+    fun get(context: Context, bold: Boolean): Typeface? {
+        (if (bold) semibold else regular)?.let { return it }
+        val weight = if (bold) "semibold" else "regular"
+        val font = try {
+            Typeface.createFromAsset(context.assets, "fonts/noto_sans_sc_$weight.ttf")
+        } catch (_: RuntimeException) {
+            if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+        }
+        if (bold) semibold = font else regular = font
+        return font
+    }
+}
+
+internal fun TextView.typography(sp: Int, bold: Boolean = false) {
+    typeface = Fonts.get(context, bold)
+    textSize = sp.toFloat()
+    includeFontPadding = false
+    val line = when (sp) {
+        14 -> 22
+        16 -> if (bold) 24 else 26
+        17 -> if (bold) 26 else 28
+        20 -> 30
+        22 -> 32
+        28 -> 40
+        else -> sp + 8
+    }
+    val leading = (line * textSize / sp - paint.fontSpacing).coerceAtLeast(0f)
+    setLineSpacing(leading, 1f)
+    minHeight = (line * textSize / sp).roundToInt()
 }
 
 internal fun Int.withAlpha(alpha: Int) = (this and 0xFFFFFF) or (alpha shl 24)
@@ -52,37 +71,28 @@ internal val Context.screenWidth get() = resources.configuration.screenWidthDp
 internal val Context.screenHeight get() = resources.configuration.screenHeightDp
 internal val Context.wide get() = screenWidth >= 640 && screenWidth > screenHeight
 internal val Context.compact get() = screenHeight < 520 || screenWidth < 900
-internal val Context.inset get() = if (compact) 14 else (screenWidth / 50).coerceIn(20, 36)
-internal val Context.bodySp get() = if (compact) 16 else if (screenWidth >= 1400) 20 else 18
-internal val Context.noteSp get() = bodySp - 1
-internal val Context.keySize get() = if (compact) 48 else 56
+internal val Context.roomy get() = wide && screenWidth >= 1080 && screenHeight >= 720
+internal val Context.inset get() = if (compact) 14 else if (roomy) 32 else 20
+internal val Context.bodySp get() = if (compact) 16 else 17
+internal val Context.noteSp get() = 14
+internal val Context.keySize get() = if (compact) 48 else 58
 internal fun Context.dp(value: Int) = (resources.displayMetrics.density * value).roundToInt()
-internal fun Context.shape(fill: Int, radius: Int = 16, stroke: Int? = null) = GradientDrawable().apply {
-    orientation = GradientDrawable.Orientation.TL_BR
-    val edge = when (fill) {
-        Ink.mint -> {
-            colors = intArrayOf(Ink.mint, Ink.blue)
-            null
-        }
-        Ink.active -> {
-            colors = intArrayOf(0xFF21516B.toInt(), Ink.active.withAlpha(211))
-            Ink.mint
-        }
-        Ink.panel -> {
-            colors = intArrayOf(0x20D5ECFF, 0x0EA9D9FF)
-            Ink.glassEdge
-        }
-        Ink.rail, Ink.key -> {
-            colors = intArrayOf(if (fill == Ink.rail) 0xEB1C3047.toInt() else 0xDA2C445F.toInt(), fill.withAlpha(212))
-            Ink.line
-        }
-        else -> {
-            setColor(fill)
-            null
-        }
-    }
+
+internal fun Context.shape(fill: Int, radius: Int = 18, stroke: Int? = null) = GradientDrawable().apply {
+    if (fill == Ink.action) {
+        orientation = GradientDrawable.Orientation.LEFT_RIGHT
+        colors = intArrayOf(Ink.from, Ink.to)
+    } else setColor(fill)
     cornerRadius = dp(radius).toFloat()
-    (stroke ?: edge)?.let { setStroke(dp(1), it) }
+    stroke?.let { setStroke(dp(1), it) }
+}
+
+internal fun <T : View> T.raised() = apply {
+    elevation = context.dp(if (Ink.day) 5 else 3).toFloat()
+    if (android.os.Build.VERSION.SDK_INT >= 28) {
+        outlineAmbientShadowColor = Ink.shadow
+        outlineSpotShadowColor = Ink.shadow
+    }
 }
 
 internal fun <T : View> T.pad(x: Int, y: Int = x) = apply {
@@ -94,15 +104,21 @@ internal fun Context.row() = LinearLayout(this).apply {
     orientation = LinearLayout.HORIZONTAL
     gravity = Gravity.CENTER_VERTICAL
 }
-internal fun Context.panel() = column().apply { background = shape(Ink.panel, 22) }.pad(inset)
+internal fun Context.panel() = column().apply {
+    background = shape(Ink.card, 28)
+    pad(if (roomy) 36 else inset, inset)
+}.raised()
 
 internal fun Context.iconTray(symbol: Int, tone: Int, size: Int) = icon(symbol, tone).apply {
-    background = GradientDrawable(GradientDrawable.Orientation.TL_BR,
-        intArrayOf(tone.withAlpha(55), tone.withAlpha(15))).apply {
-        shape = GradientDrawable.OVAL
-        setStroke(dp(1), tone.withAlpha(56))
+    val fill = when (tone) {
+        Ink.blue -> Ink.sky
+        Ink.sun -> Ink.honey
+        Ink.success -> Ink.mint
+        Ink.danger -> Ink.rose
+        else -> Ink.selected
     }
-    pad(size / 5)
+    background = shape(fill, size / 3)
+    pad((size * .22f).roundToInt())
 }
 
 internal fun LinearLayout.put(
@@ -142,14 +158,11 @@ internal fun Context.sideScroll(child: View, selected: View? = null) = Horizonta
 }
 
 internal fun Context.label(
-    value: String, sp: Int = bodySp, color: Int = Ink.primary, bold: Boolean = false,
+    value: String, sp: Int = bodySp, color: Int = Ink.ink, bold: Boolean = false,
 ) = TextView(this).apply {
     text = value
     setTextColor(color)
-    textSize = sp.toFloat()
-    includeFontPadding = false
-    if (bold) typeface = Typeface.DEFAULT_BOLD
-    setLineSpacing(0f, 1.12f)
+    typography(sp, bold)
 }
 
 internal fun Context.note(value: String, color: Int = Ink.muted) = label(value, noteSp, color)
@@ -158,27 +171,29 @@ internal fun TextView.limit(lines: Int = 1) = apply {
     ellipsize = TextUtils.TruncateAt.END
 }
 
-internal fun Context.icon(id: Int, tint: Int = Ink.mint) = ImageView(this).apply {
-    setImageResource(id)
-    setColorFilter(tint)
+private fun themedIcon(id: Int) = if (id == R.drawable.ic_brand_mark && !Ink.day) R.drawable.ic_brand_mark_night else id
+
+internal fun Context.icon(id: Int, tint: Int = Ink.action) = ImageView(this).apply {
+    setImageResource(themedIcon(id))
+    if (id != R.drawable.ic_brand_mark) setColorFilter(tint)
     importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
 }
 
 internal fun TextView.leading(id: Int, tint: Int, size: Int = 20) {
-    val icon = context.getDrawable(id)!!.mutate()
-    icon.setTint(tint)
+    val icon = context.getDrawable(themedIcon(id))!!.mutate()
+    if (id != R.drawable.ic_brand_mark) icon.setTint(tint)
     icon.setBounds(0, 0, context.dp(size), context.dp(size))
     setCompoundDrawablesRelative(icon, null, null, null)
     compoundDrawablePadding = context.dp(9)
 }
 
-internal fun <T : View> T.tappable(fill: Int, radius: Int = 14, action: () -> Unit) = apply {
+internal fun <T : View> T.tappable(fill: Int, radius: Int = 18, action: () -> Unit) = apply {
     val mask = context.shape(Color.WHITE, radius)
     val states = StateListDrawable().apply {
-        addState(intArrayOf(android.R.attr.state_focused), context.shape(fill, radius, Ink.primary))
+        addState(intArrayOf(android.R.attr.state_focused), context.shape(fill, radius, Ink.action))
         addState(intArrayOf(), context.shape(fill, radius))
     }
-    background = RippleDrawable(ColorStateList.valueOf(0x32FFFFFF), states, mask)
+    background = RippleDrawable(ColorStateList.valueOf(Ink.action.withAlpha(36)), states, mask)
     minimumHeight = context.dp(context.keySize)
     minimumWidth = context.dp(context.keySize)
     isFocusable = true
@@ -196,28 +211,30 @@ internal fun <T : View> T.tappable(fill: Int, radius: Int = 14, action: () -> Un
 }
 
 internal fun Context.button(
-    title: String, fill: Int = Ink.key, symbol: Int = 0,
-    tint: Int = if (fill == Ink.mint || fill == Ink.amber) Ink.onAccent else Ink.primary,
+    title: String, fill: Int = Ink.secondary, symbol: Int = 0,
+    tint: Int = when (fill) {
+        Ink.action -> Ink.onAction
+        Ink.danger -> Ink.card
+        else -> Ink.ink
+    },
     click: () -> Unit,
 ) = Button(this).apply {
     isAllCaps = false
     text = title
     setTextColor(tint)
-    textSize = (bodySp - 1).toFloat()
-    typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-    includeFontPadding = false
+    typography(bodySp, true)
     if (symbol != 0) leading(symbol, tint)
     elevation = 0f
-}.tappable(fill, 17, click).pad(if (compact) 10 else 16, 10)
+}.tappable(fill, 18, click).pad(if (compact) 10 else 16, 10)
 
 internal fun Context.field(placeholder: String, value: String = "") = EditText(this).apply {
     setSingleLine()
-    textSize = bodySp.toFloat()
-    setTextColor(Ink.primary)
+    typography(16)
+    setTextColor(Ink.ink)
     setHintTextColor(Ink.muted)
     background = StateListDrawable().apply {
-        addState(intArrayOf(android.R.attr.state_focused), shape(Ink.canvas, 16, Ink.mint))
-        addState(intArrayOf(), shape(Ink.canvas.withAlpha(176), 16, Ink.line))
+        addState(intArrayOf(android.R.attr.state_focused), shape(Ink.secondary, 16, Ink.action))
+        addState(intArrayOf(), shape(Ink.secondary, 16))
     }
     minimumHeight = dp(keySize)
     hint = placeholder
@@ -230,20 +247,20 @@ private fun checkedColors(off: Int, on: Int) = ColorStateList(
 
 internal fun Context.check(title: String, checked: Boolean = false) = CheckBox(this).apply {
     text = title
-    textSize = (bodySp - 1).toFloat()
-    setTextColor(Ink.primary)
-    buttonTintList = checkedColors(Ink.muted, Ink.mint)
+    typography(16)
+    setTextColor(Ink.ink)
+    buttonTintList = checkedColors(Ink.muted, Ink.action)
     isChecked = checked
     minimumHeight = dp(keySize)
 }.pad(8, 8)
 
 internal fun Context.toggle(title: String, checked: Boolean, update: (Boolean) -> Unit) = Switch(this).apply {
     text = title
-    textSize = bodySp.toFloat()
-    setTextColor(Ink.primary)
+    typography(16)
+    setTextColor(Ink.ink)
     switchPadding = dp(14)
-    thumbTintList = checkedColors(Ink.muted, Ink.mint)
-    trackTintList = checkedColors(Ink.line, Ink.blue.withAlpha(158))
+    thumbTintList = checkedColors(Ink.white, Ink.white)
+    trackTintList = checkedColors(Ink.muted, Ink.to)
     isChecked = checked
     minimumHeight = dp(56)
     setOnCheckedChangeListener { _, value -> update(value) }
@@ -257,7 +274,7 @@ internal fun Context.titleRow(title: String, action: View? = null) = row().apply
 internal val VoiceShortcut.visual: Pair<Int, Int>
     get() = when (actions.firstOrNull()?.type) {
         "wiper_front", "wiper_rear", "fog_light_rear" -> R.drawable.ic_rain to Ink.blue
-        "hvac_temp", "seat_heat", "steering_heat" -> R.drawable.ic_sun to Ink.amber
-        "hvac_fan", "window", "hvac_recirc" -> R.drawable.ic_wind to Ink.mint
-        else -> R.drawable.ic_scenes to Ink.mint
+        "hvac_temp", "seat_heat", "steering_heat" -> R.drawable.ic_sun to Ink.sun
+        "hvac_fan", "window", "hvac_recirc" -> R.drawable.ic_wind to Ink.success
+        else -> R.drawable.ic_scenes to Ink.action
     }

@@ -62,6 +62,7 @@ internal data class Conversation(
 
 interface RuntimeUiObserver {
     fun onOverlayChanged() {}
+    fun onFloatingMicSizeChanged(sizeDp: Int) {}
     fun onVehicleConnectionChanged() {}
     fun onConnectionSnapshot(snapshot: ConnectionSnapshot) {}
     fun onSttText(text: String) {}
@@ -264,6 +265,24 @@ class VoiceAssistantRuntime private constructor(private val appContext: Context)
     }
 
     internal fun notifyOverlayChanged() = observers.forEach { it.onOverlayChanged() }
+
+    internal fun updateFloatingMicSize(sizeDp: Int) {
+        prefs.floatingMicSizeDp = sizeDp
+        fun notifySize() {
+            val saved = prefs.floatingMicSizeDp
+            observers.forEach { it.onFloatingMicSizeChanged(saved) }
+        }
+        if (Looper.myLooper() == mainHandler.looper) notifySize() else mainHandler.post { notifySize() }
+    }
+
+    fun unbindXiaozhi() {
+        supervisor.cancelActivationPolling()
+        xiaozhiClient.disconnect()
+        xiaozhiOta.resetBinding()
+        prefs.xiaozhiBound = false
+        addLog("已解除小智绑定，已清除本机语音凭据并重置设备身份，保留自定义 OTA 地址")
+        supervisor.refreshReadyState()
+    }
 
     fun getRecentLogs(): String = synchronized(logHistory) {
         logHistory.joinToString("\n")

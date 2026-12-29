@@ -3,6 +3,7 @@ package com.icar03.localvoice
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.graphics.Color
+import android.widget.Switch
 import android.media.MediaRecorder.AudioSource
 import android.net.Uri
 import android.provider.Settings
@@ -15,15 +16,17 @@ import com.icar03.localvoice.overlay.FloatingMicService
 import com.icar03.localvoice.ui.*
 
 internal enum class Setting(val title: String, val icon: Int) {
-    VOICE("语音对话", R.drawable.ic_mic),
-    WAKE("唤醒方式", R.drawable.ic_wheel),
+    VOICE("语音对话", R.drawable.ic_voice),
+    WAKE("唤醒方式", R.drawable.ic_mic),
     SAFETY("控车安全", R.drawable.ic_shield),
     CAR("车辆硬件", R.drawable.ic_car),
     SERVICE("连接与调试", R.drawable.ic_link),
-    ABOUT("关于与支持", R.drawable.ic_info),
+    APPEARANCE("界面外观", R.drawable.ic_sun),
 }
 
 internal class SettingsPage(private val host: MainActivity) {
+    private var displayedBinding = host.prefs.xiaozhiBound
+    private var overlaySwitch: Switch? = null
     private val keyInfo = host.note("")
     private val overlay = host.button("") { toggleMic() }
     private val accessibility = host.button("") { openSystem(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
@@ -34,9 +37,10 @@ internal class SettingsPage(private val host: MainActivity) {
         twoPane(
             Setting.values().toList(), setting,
             entry = { section, selected ->
-                val tone = if (selected) Ink.mint else Ink.primary
-                label(section.title, if (compact) 16 else 18, tone, selected).apply {
-                    leading(section.icon, if (selected) Ink.mint else Ink.muted, if (compact) 20 else 24)
+                val tone = if (selected) Ink.action else Ink.ink
+                label(section.title, bodySp, tone, true).apply {
+                    leading(section.icon, if (selected) Ink.action else Ink.muted, if (compact) 20 else 24)
+                    compoundDrawablePadding = dp(if (compact) 8 else 16)
                     gravity = Gravity.CENTER_VERTICAL
                     pad(if (compact) 12 else 18, if (compact) 14 else 20)
                 }
@@ -50,61 +54,133 @@ internal class SettingsPage(private val host: MainActivity) {
     }
 
     private fun fill(): Unit = with(host) {
+        displayedBinding = prefs.xiaozhiBound
         val offset = scroll.scrollY
         content.removeAllViews()
+        content.put(label(setting.title, 22, bold = true))
         when (setting) {
             Setting.VOICE -> voice()
             Setting.WAKE -> wake()
             Setting.SAFETY -> safety()
             Setting.CAR -> hardware()
             Setting.SERVICE -> service()
-            Setting.ABOUT -> about()
+            Setting.APPEARANCE -> {
+                section("主题模式", "自动模式按设备本地时间切换，06:30 至 18:30 使用日间主题，其余时间使用夜间主题。")
+                options(prefs.themeMode, ThemeMode.entries.map { it to it.title }) {
+                    prefs.themeMode = it
+                    AppTheme.apply(it)
+                }
+            }
         }
         if (offset > 0) scroll.post { scroll.scrollTo(0, offset) }
     }
 
-    private fun section(title: String, subtitle: String = "") = with(host) {
-        if (content.childCount > 0) content.rule(inset)
-        content.put(label(title, bodySp + 3, bold = true), gap = if (content.childCount == 0) 0 else inset)
+    private fun section(title: String, subtitle: String = "", icon: Int = 0) = with(host) {
+        val heading = label(title, bodySp, bold = true)
+        if (icon != 0) heading.leading(icon, Ink.action, 22)
+        content.put(heading, gap = if (roomy && setting == Setting.VOICE) 53 else inset)
         if (subtitle.isNotBlank()) content.put(note(subtitle), gap = 8)
     }
 
     private fun <T> options(current: T, choices: List<Pair<T, String>>, choose: (T) -> Unit) = with(host) {
-        val horizontal = wide && screenWidth / resources.configuration.fontScale >= 700
-        val group = if (horizontal) row() else column()
+        val horizontal = choices.all { it.second.length <= 2 } ||
+            (wide && screenWidth / resources.configuration.fontScale >=
+                (if (choices.any { it.second.length > 6 }) 920 else 700))
+        val group = (if (horizontal) row() else column()).apply {
+            background = shape(Ink.secondary, 18)
+            pad(6)
+        }
         choices.forEachIndexed { i, (key, title) ->
             val active = key == current
-            val control = button(title, if (active) Ink.mint else Ink.key) {
-                if (!active) {
-                    choose(key)
-                    fill()
+            val control = label(title, 16, if (active) Ink.action else Ink.muted, true)
+                .tappable(if (active) Ink.card else Color.TRANSPARENT, 14) {
+                    if (!active) {
+                        choose(key)
+                        if (content.isAttachedToWindow) fill()
+                    }
+                }.apply {
+                    isSelected = active
+                    gravity = Gravity.CENTER
+                    minimumHeight = dp(48)
+                    pad(4, 6)
+                    if (active) raised()
                 }
-            }.apply { isSelected = active }
-            val gap = if (i == 0) 0 else 8
+            val gap = if (i == 0) 0 else 6
             if (horizontal) group.flex(control, gap) else group.put(control, gap = gap)
         }
-        content.put(group, gap = 12)
+        content.put(group, gap = 14)
     }
 
     private fun voice() = with(host) {
         val mode = prefs.conversationMode
-        section("对话模式", mode.desc)
-        options(mode, ConversationMode.values().map { it to it.label.substringBefore("（") }, runtime::updateConversationMode)
+        section("对话模式")
+        options(mode, ConversationMode.entries.map { it to it.label.substringBefore("（") }, runtime::updateConversationMode)
         if (mode == ConversationMode.CONTINUOUS_AUTO_LEAVE) {
-            section("静默结束时间", "小智播报后继续聆听，超过这段时间无人说话就结束对话。若服务端较快提示离开，可调短至 5 秒。")
+            section("静默退场时间")
             options(prefs.autoLeaveSeconds, listOf(5, 8, 12).map { it to "$it 秒" }, runtime::updateAutoLeaveSeconds)
-        }
-        section("麦克风来源")
-        options(prefs.audioSource, listOf(
+            if (prefs.autoLeaveSeconds > 5) content.put(note("若服务端较快提示离开，可调短至 5 秒。"), gap = 6)
+        } else content.put(note(mode.desc), gap = 8)
+
+        val sources = listOf(
             AudioSource.VOICE_RECOGNITION to "语音识别",
             AudioSource.MIC to "普通麦克风",
             AudioSource.UNPROCESSED to "原始音频",
-        ), runtime::updateAudioSource)
+        )
+        fun status(symbol: Int, tone: Int, title: String, value: String, click: () -> Unit) =
+            row().tappable(Ink.wash, 20, click).apply {
+                pad(if (compact) 12 else 20, if (compact) 12 else 20)
+                minimumHeight = dp(if (compact) 72 else 106)
+                put(iconTray(symbol, tone, 46), 46, 46)
+                flex(column().apply {
+                    put(note(title))
+                    put(label(value, bodySp, bold = true), gap = 6)
+                }, 14)
+                put(icon(R.drawable.ic_next, Ink.muted), 16, 16, 8)
+            }
+        val source = sources.firstOrNull { it.first == prefs.audioSource }?.second ?: "系统默认"
+        val microphone = status(R.drawable.ic_mic, Ink.action, "收音麦源", source) {
+            val choices = column()
+            lateinit var dialog: android.app.Dialog
+            for ((id, name) in sources) {
+                choices.put(button(name, if (id == prefs.audioSource) Ink.selected else Ink.secondary) {
+                    runtime.updateAudioSource(id)
+                    fill()
+                    dialog.dismiss()
+                }, gap = 8)
+            }
+            dialog = sheet("麦克风来源", choices)
+        }
+        val binding = status(R.drawable.ic_link, if (prefs.xiaozhiBound) Ink.success else Ink.action, "小智绑定",
+            if (prefs.xiaozhiBound) "已绑定" else "未绑定", ::bindingOptions)
+        val pair = wide && screenWidth >= 920
+        val cards = if (pair) row() else column()
+        if (pair) {
+            cards.flex(microphone)
+            cards.flex(binding, 16)
+        } else {
+            cards.put(microphone)
+            cards.put(binding, gap = 10)
+        }
+        val gap = if (roomy) 53 else inset
+        content.put(cards, gap = gap)
         if (!hasMic) content.put(button("授予麦克风权限", click = ::askMic), gap = 12)
+        content.put(row().tappable(Color.TRANSPARENT) { toggleMic() }.apply {
+            flex(column().apply {
+                put(label("语音悬浮窗", bodySp, bold = true))
+                put(note("离开应用后，仍可点按悬浮窗唤起小智"), gap = 6)
+            })
+            val switch = toggle("", FloatingMicService.isRunning) {}.apply {
+                isClickable = false
+                isFocusable = false
+            }
+            overlaySwitch = switch
+            put(switch, gap = 12)
+        }, gap = gap)
+        micSizeOptions()
     }
 
     private fun wake() = with(host) {
-        section("方向盘语音键", "单击使用原车语音，双击或长按 0.65 秒唤醒小智。")
+        section("方向盘语音键", "单击使用原车语音，双击或长按 0.65 秒唤醒小智。", R.drawable.ic_wheel)
         content.put(toggle("接管双击和长按", prefs.steeringTakeoverEnabled, runtime::updateSteeringTakeover), gap = 10)
         content.put(keyInfo)
         content.put(row().apply {
@@ -116,10 +192,50 @@ internal class SettingsPage(private val host: MainActivity) {
         }, gap = 14)
         section("全局悬浮麦", "在导航等应用上方显示可拖动的语音入口。")
         content.put(overlay, gap = 12)
+        micSizeOptions()
         refreshKeys()
     }
 
+    private fun micSizeOptions() = with(host) {
+        content.put(label("悬浮球大小", bodySp, bold = true), gap = inset)
+        options(prefs.floatingMicSizeDp, listOf(
+            54 to "小", AppPrefs.DEFAULT_MIC_SIZE to "中", 84 to "大", 100 to "超大",
+        ), runtime::updateFloatingMicSize)
+    }
+
+    private fun bindingOptions(): Unit = with(host) {
+        if (!prefs.xiaozhiBound) return@with bindDevice()
+        lateinit var dialog: android.app.Dialog
+        dialog = sheet("小智绑定", bindingActions("重新绑定") { dialog.dismiss() })
+    }
+
+    private fun bindingActions(rebindTitle: String, close: () -> Unit = {}) = with(host) {
+        row().apply {
+            flex(button(rebindTitle) {
+                close()
+                bindDevice()
+            }, weight = if (rebindTitle.length > 5) 1.7f else 1f)
+            flex(button("解除绑定", Ink.rose, tint = Ink.danger) {
+                close()
+                confirm("解除小智绑定",
+                    "将断开小智语音并重置本机设备 ID，保留自定义 OTA 地址。再次使用时，请在 xiaozhi.me 输入新的激活码绑定。旧设备可在控制台手动删除。",
+                    "解除绑定") {
+                    runtime.unbindXiaozhi()
+                    toast("已解除小智绑定")
+                    refreshBinding()
+                }
+            }, gap = 10)
+        }
+    }
+
+    fun refreshBinding() {
+        if (displayedBinding != host.prefs.xiaozhiBound &&
+            (host.setting == Setting.VOICE || host.setting == Setting.SERVICE)
+        ) fill()
+    }
+
     fun refreshKeys() = with(host) {
+        overlaySwitch?.isChecked = FloatingMicService.isRunning
         val key = prefs.learnedSteeringKeyCode
         keyInfo.text = if (key > 0) "已录制键值 $key" else "当前使用默认语音键（231 / 219 / 84）"
         accessibility.text = if (VoiceKeyAccessibilityService.instance == null) "开启无障碍防抢麦" else "无障碍已开启"
@@ -219,24 +335,24 @@ internal class SettingsPage(private val host: MainActivity) {
     private fun service() = with(host) {
         val id = runtime.xiaozhiOta.getIdentity()
         section("小智设备", "设备 ID  ${id.deviceId}")
-        content.put(label(if (prefs.xiaozhiBound) "已绑定" else "尚未绑定", color = Ink.mint), gap = 10)
-        content.put(button("绑定教程与重新绑定", click = ::bindDevice), gap = 12)
+        content.put(label(if (prefs.xiaozhiBound) "已绑定" else "尚未绑定", color = Ink.action), gap = 10)
+        val binding = if (prefs.xiaozhiBound) bindingActions("绑定教程与重新绑定")
+            else button("去绑定", Ink.action, click = ::bindDevice)
+        content.put(binding, gap = 12)
         section("OTA 服务", id.otaUrl)
         content.put(button("自定义 OTA 地址") { editOta() }, gap = 12)
         section("高德地址搜索（Web 服务）", prefs.amapStatus)
         content.put(button("配置高德 Key") { editAmapKey { fill() } }, gap = 12)
         section("诊断", "日志可能包含设备和对话信息，请谨慎分享。")
         content.put(button("查看调试日志") { logs() }, gap = 12)
-    }
 
-    private fun about() = with(host) {
         val version = packageManager.getPackageInfo(packageName, 0).versionName
-        section("iCAR 小智语音  $version", "本软件免费使用。AI 可能误解指令，出现异常时请及时手动接管。")
+        section("iCAR 智语  $version", "本软件免费使用。AI 可能误解指令，出现异常时请及时手动接管。")
         content.put(button("免责声明与行车安全须知") { disclaimer() }, gap = 14)
-        section("支持作者", "微信赞赏完全自愿，不影响功能使用。点按二维码可放大。")
-        content.put(icon(R.drawable.sponsor_qr).apply {
-            clearColorFilter()
-            contentDescription = "放大微信赞赏码"
-        }.tappable(Color.WHITE) { sponsor() }.pad(6), 168, 168, 14)
+        content.put(button("赞助支持", symbol = R.drawable.ic_sponsor) { open(Tab.SPONSOR) }, gap = 12)
+        content.put(button("开源字体许可", symbol = R.drawable.ic_info) {
+            val license = assets.open("fonts/OFL.txt").bufferedReader().use { it.readText() }
+            sheet("Noto Sans SC · SIL OFL 1.1", note(license))
+        }, gap = 12)
     }
 }

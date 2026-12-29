@@ -36,18 +36,18 @@ import com.icar03.localvoice.xiaozhi.XiaozhiOtaClient
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** 操作键留在滚动区外。校验失败时保留编辑内容和键盘焦点。 */
-private fun MainActivity.sheet(
+internal fun MainActivity.sheet(
     title: String,
     body: View,
     action: String = "",
     extra: View? = null,
-    accent: Int = Ink.mint,
+    accent: Int = Ink.action,
     maxWidth: Int = 660,
     secondary: View? = null,
     onClose: () -> Unit = {},
     edited: () -> Boolean = { false },
     save: () -> Boolean = { true },
-) {
+): Dialog {
     val dialog = object : Dialog(this) {
         override fun cancel() {
             if (!edited()) return super.cancel()
@@ -55,11 +55,8 @@ private fun MainActivity.sheet(
         }
     }
     dialog.requestWindowFeature(Window.FEATURE_NO_TITLE)
-    val box = panel().apply {
-        // Keep background text from showing through a modal sheet.
-        background = shape(Ink.panel, 22).apply { colors = intArrayOf(0xFF203449.toInt(), Ink.rail) }
-    }
-    val close = button(if (action.isEmpty()) "关闭" else "取消", Ink.key) { dialog.cancel() }
+    val box = panel()
+    val close = button(if (action.isEmpty()) "关闭" else "取消", Ink.secondary) { dialog.cancel() }
     box.put(titleRow(title, close))
     val area = FrameLayout(this)
     fun arrange() {
@@ -94,6 +91,7 @@ private fun MainActivity.sheet(
     }
     dialog.setContentView(box)
     val window = requireNotNull(dialog.window)
+    window.themeBars()
     window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
     window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
     val decor = this.window.decorView
@@ -111,25 +109,27 @@ private fun MainActivity.sheet(
     }
     dialog.show()
     resize()
+    return dialog
 }
 
 internal fun MainActivity.confirm(title: String, message: String, positive: String, commit: () -> Unit) {
-    sheet(title, label(message), positive, accent = Ink.amber) { commit(); true }
+    sheet(title, label(message), positive, accent = Ink.danger) { commit(); true }
 }
 
 internal fun MainActivity.disclaimer() {
     sheet("免责声明与行车安全须知", label(FULL_DISCLAIMER_TEXT, noteSp).apply { setLineSpacing(0f, 1.3f) })
 }
 
-internal fun MainActivity.sponsor() {
+internal fun MainActivity.sponsor(channel: String, image: Int) {
     val size = minOf(screenHeight - 148, screenWidth - 80, 380).coerceAtLeast(160)
     val qr = ImageView(this).apply {
-        contentDescription = "微信赞赏码"
-        setImageResource(R.drawable.sponsor_qr)
+        contentDescription = "$channel 赞助码"
+        setImageResource(image)
+        pad(16)
         setBackgroundColor(Color.WHITE)
         scaleType = ImageView.ScaleType.FIT_CENTER
     }
-    sheet("自愿支持作者", column().apply {
+    sheet(channel, column().apply {
         gravity = Gravity.CENTER
         put(qr, size, size)
     }, maxWidth = size + 80)
@@ -141,7 +141,7 @@ internal fun MainActivity.logs() {
         typeface = Typeface.MONOSPACE
         setTextIsSelectable(true)
     }
-    val clear = button("清空", tint = Ink.rose) {
+    val clear = button("清空", tint = Ink.danger) {
         runtime.clearLogs()
         log.text = "暂无日志"
     }
@@ -235,7 +235,7 @@ private fun MainActivity.suggestionRow(name: EditText, aliases: EditText): View 
         chips.removeAllViews()
         for (alias in aliasSuggestions(name.value())) {
             if (PoiMatcher.normalizeName(alias) in used) continue
-            chips.put(button("＋ $alias", Ink.active, tint = Ink.mint) {
+            chips.put(button("＋ $alias", Ink.selected, tint = Ink.action) {
                 val values = PoiMatcher.cleanAliases(name.value(), aliases.terms() + alias)
                 aliases.setText(values.joinToString("，"))
                 aliases.setSelection(aliases.length())
@@ -302,7 +302,7 @@ private class AddressSuggestions(
             items.isEmpty() -> "未找到地址，可补充城市或继续手填"
             else -> listOf(lookup.provider, lookup.distanceOrigin, "点选回填").filter(String::isNotEmpty).joinToString(" · ")
         }
-        list.put(note(message, if (error == null) Ink.mint else Ink.amber), gap = 6)
+        list.put(note(message, if (error == null) Ink.action else Ink.danger), gap = 6)
         fun append(rows: List<PlaceCandidate>) {
             for (item in rows) {
                 list.put(candidateRow(item).tappable(Ink.rail) { select(item.place) }, gap = 5)
@@ -334,7 +334,7 @@ internal fun MainActivity.editPlace(existing: IndexedValue<PoiPlace>?) {
 
     val detail = note("")
     val clear = button("清空坐标") { coords.text.clear() }
-    val swap = button("互换经纬度", Ink.active, tint = Ink.mint) {
+    val swap = button("互换经纬度", Ink.selected, tint = Ink.action) {
         val corrected = detectSwappedCoordinates(coords.value()) ?: return@button
         coords.setText(locationDraft.withManualPoint(corrected).coordinateText)
     }
@@ -344,7 +344,7 @@ internal fun MainActivity.editPlace(existing: IndexedValue<PoiPlace>?) {
         val point = currentLocation()
         clear.visibility = if (raw.isEmpty()) View.GONE else View.VISIBLE
         swap.visibility = if (reversed) View.VISIBLE else View.GONE
-        detail.setTextColor(if (reversed) Ink.amber else Ink.muted)
+        detail.setTextColor(if (reversed) Ink.danger else Ink.muted)
         detail.text = when {
             reversed -> "看起来经度在前，请互换经纬度。"
             raw.isEmpty() -> "留空按名称搜索。手填高德坐标示例 31.2304, 121.4737"
@@ -370,7 +370,7 @@ internal fun MainActivity.editPlace(existing: IndexedValue<PoiPlace>?) {
         suggestions.cancel()
         PlacePicker(this, currentLocation(), search, ::accept).show()
     }
-    val locationStatus = button("", Ink.rail, tint = Ink.mint) { deviceLocation.request() }
+    val locationStatus = button("", Ink.rail, tint = Ink.action) { deviceLocation.request() }
     val stopObserving = deviceLocation.observe {
         locationStatus.text = deviceLocation.status
         suggestions.locationChanged()
@@ -399,7 +399,7 @@ internal fun MainActivity.editPlace(existing: IndexedValue<PoiPlace>?) {
         put(locationStatus, gap = 6)
         put(keyButton, gap = 6)
         put(row().apply {
-            flex(button("联网搜索", Ink.active, tint = Ink.mint) { pick(true) })
+            flex(button("联网搜索", Ink.selected, tint = Ink.action) { pick(true) })
             flex(button("地图选点", symbol = R.drawable.ic_pin) { pick(false) }, gap = 8)
         }, gap = 6)
         put(coords, gap = 10)
@@ -459,7 +459,7 @@ internal fun MainActivity.editScene(existing: VoiceShortcut?) {
     val caps = prefs.vehicleCapabilities
     val options = ShortcutActionOption.availableToAdd(current, caps)
     val choices = column()
-    val counter = label("", bodySp, Ink.mint, true)
+    val counter = label("", bodySp, Ink.action, true)
     val boxes = (current + options).mapIndexed { index, action ->
         val enabled = caps.isActionSupported(action).first
         val title = ShortcutActionOption.describeAction(action) + if (enabled) "" else "（本车未配备）"
@@ -469,7 +469,7 @@ internal fun MainActivity.editScene(existing: VoiceShortcut?) {
         action to box
     }
     fun picked() = boxes.filter { it.second.isChecked }.map { it.first }
-    val conflict = note("同一设备选了多个动作，将按列表顺序执行。", Ink.amber)
+    val conflict = note("同一设备选了多个动作，将按列表顺序执行。", Ink.danger)
     fun recount() {
         val actions = picked()
         counter.text = getString(R.string.selected_count, actions.size)

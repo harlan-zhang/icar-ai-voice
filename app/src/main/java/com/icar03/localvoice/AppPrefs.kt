@@ -1,8 +1,10 @@
 package com.icar03.localvoice
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.media.MediaRecorder
 import com.icar03.localvoice.model.VehicleCapabilities
+import com.icar03.localvoice.ui.ThemeMode
 
 enum class ConversationMode(val code: Int, val label: String, val desc: String) {
     SINGLE_TURN(0, "单轮快控", "说完执行并播报完毕后，立刻静默断开"),
@@ -19,10 +21,16 @@ enum class ConversationMode(val code: Int, val label: String, val desc: String) 
  * Persists v1.0.0 onboarding progress, conversation mode, steering wheel key binding,
  * safety guard, and audio preferences.
  */
-class AppPrefs(context: Context) {
+class AppPrefs internal constructor(private val sp: SharedPreferences) {
+    constructor(context: Context) : this(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE))
 
     companion object {
         private const val PREFS_NAME = "icar_voice_v1_prefs"
+        private const val KEY_MIC_SIZE = "floating_mic_size_dp"
+        private const val KEY_MIC_X = "floating_mic_x"
+        private const val KEY_MIC_Y = "floating_mic_y"
+        internal const val DEFAULT_MIC_SIZE = 68
+        private val MIC_SIZES = 48..104
         private const val KEY_AMAP_WEB = "amap_web_key"
         private const val KEY_ONBOARDING_DONE = "onboarding_done"
         private const val KEY_DISCLAIMER_ACCEPTED = "disclaimer_accepted"
@@ -39,7 +47,30 @@ class AppPrefs(context: Context) {
         private const val KEY_VEHICLE_MANUAL_OVERRIDE = "vehicle_manual_override"
     }
 
-    private val sp = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    var floatingMicSizeDp: Int
+        get() = sp.getInt(KEY_MIC_SIZE, DEFAULT_MIC_SIZE).coerceIn(MIC_SIZES)
+        set(value) = sp.edit().putInt(KEY_MIC_SIZE, value.coerceIn(MIC_SIZES)).apply()
+
+    // Relative to the available travel, so an edge stays anchored after rotation or resizing.
+    internal var floatingMicPosition: Pair<Float, Float>?
+        get() {
+            val x = sp.getFloat(KEY_MIC_X, -1f)
+            val y = sp.getFloat(KEY_MIC_Y, -1f)
+            return if (x in 0f..1f && y in 0f..1f) x to y else null
+        }
+        set(value) {
+            val edit = sp.edit()
+            if (value == null) edit.remove(KEY_MIC_X).remove(KEY_MIC_Y)
+            else edit.putFloat(KEY_MIC_X, value.first).putFloat(KEY_MIC_Y, value.second)
+            edit.apply()
+        }
+
+    internal var themeMode: ThemeMode
+        get() {
+            val saved = sp.getString("theme_mode", null)
+            return ThemeMode.entries.firstOrNull { it.name == saved } ?: ThemeMode.AUTO
+        }
+        set(value) { sp.edit().putString("theme_mode", value.name).apply() }
 
     var amapWebKey: String
         get() = sp.getString(KEY_AMAP_WEB, BuildConfig.DEFAULT_AMAP_WEB_KEY).orEmpty()

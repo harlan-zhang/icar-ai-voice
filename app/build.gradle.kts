@@ -29,8 +29,8 @@ android {
         applicationId = "com.icar03.localvoice"
         minSdk = 26
         targetSdk = 28
-        versionCode = 18
-        versionName = "1.6.0"
+        versionCode = 21
+        versionName = "2.0.1"
         buildConfigField("String", "DEFAULT_AMAP_WEB_KEY", "\"$defaultAmapKey\"")
         ndk {
             abiFilters += "arm64-v8a"

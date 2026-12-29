@@ -76,8 +76,8 @@ internal fun Context.candidateRow(candidate: PlaceCandidate) = column().apply {
     val place = candidate.place
     tag = place
     put(row().apply {
-        flex(label(place.name, bold = true).limit(2).apply { leading(R.drawable.ic_pin, Ink.mint) })
-        candidate.distanceMeters?.let { put(note(formatDistance(it), Ink.mint), gap = 6) }
+        flex(label(place.name, bold = true).limit(2).apply { leading(R.drawable.ic_pin, Ink.action) })
+        candidate.distanceMeters?.let { put(note(formatDistance(it), Ink.action), gap = 6) }
     })
     put(note(place.address.ifBlank { place.coordinateText }).limit(2), gap = 5)
 }

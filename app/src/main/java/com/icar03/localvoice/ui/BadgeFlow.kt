@@ -4,8 +4,8 @@ import android.content.Context
 import android.view.ViewGroup
 
 /** Wrap badges at the measured pane width, including when a single phrase spans multiple lines. */
-internal class BadgeFlow(context: Context) : ViewGroup(context) {
-    private val gap = context.dp(8)
+internal class BadgeFlow @JvmOverloads constructor(context: Context, gapDp: Int = 10) : ViewGroup(context) {
+    private val gap = context.dp(gapDp)
 
     override fun generateDefaultLayoutParams() = LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT)
 

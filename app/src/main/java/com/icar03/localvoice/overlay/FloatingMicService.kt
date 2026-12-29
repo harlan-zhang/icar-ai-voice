@@ -6,29 +6,36 @@ import android.app.NotificationManager
 import android.app.Service
 import android.content.Context
 import android.content.Intent
-import android.graphics.Color
+import android.content.res.Configuration
 import android.graphics.PixelFormat
-import android.graphics.drawable.GradientDrawable
-import android.graphics.drawable.LayerDrawable
+import android.graphics.Rect
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
-import android.util.TypedValue
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.icar03.localvoice.RuntimeUiObserver
 import com.icar03.localvoice.VoiceAssistantRuntime
 import com.icar03.localvoice.model.ActionExecutionResult
-import com.icar03.localvoice.ui.Ink
-import com.icar03.localvoice.xiaozhi.ConnectionPhase
+import com.icar03.localvoice.ui.*
 import com.icar03.localvoice.xiaozhi.ConnectionSnapshot
-import com.icar03.localvoice.xiaozhi.XiaozhiState
-import kotlin.math.abs
+import kotlin.math.roundToInt
+
+internal data class MicPosition(val x: Int, val y: Int, val leftOfBall: Boolean, val pillRoom: Int)
+
+internal fun placeMic(width: Int, height: Int, diameter: Int, x: Int, y: Int): MicPosition {
+    val travel = (width - diameter).coerceAtLeast(0)
+    val left = x.coerceIn(0, travel)
+    val right = travel - left
+    return MicPosition(left, y.coerceIn(0, (height - diameter).coerceAtLeast(0)), left > right, maxOf(left, right))
+}
 
 /**
  * Draggable floating Push-to-Talk ball that stays above Amap Auto / launcher.
@@ -58,17 +65,33 @@ class FloatingMicService : Service() {
     private lateinit var runtime: VoiceAssistantRuntime
     private val mainHandler = Handler(Looper.getMainLooper())
 
-    private var rootView: LinearLayout? = null
-    private var micButton: TextView? = null
-    private var statusPill: TextView? = null
+    private lateinit var container: LinearLayout
+    private lateinit var handle: FrameLayout
+    private lateinit var dial: VoiceDial
+    private lateinit var statusPill: TextView
+    private lateinit var params: WindowManager.LayoutParams
+    private val area = Rect()
+    private var diameter = 0
+    private var position = MicPosition(0, 0, false, 0)
+    private var listeningHint = false
 
     private val hidePillRunnable = Runnable {
-        statusPill?.visibility = View.GONE
+        statusPill.visibility = View.GONE
+        listeningHint = false
     }
 
+    private var stopTheme: (() -> Unit)? = null
     private val observer = object : RuntimeUiObserver {
         override fun onConnectionSnapshot(snapshot: ConnectionSnapshot) {
-            mainHandler.post { applyVisualState(snapshot) }
+            applyVisualState(snapshot)
+        }
+
+        override fun onAudioLevel(rms: Float) {
+            dial.setLevel(rms)
+        }
+
+        override fun onFloatingMicSizeChanged(sizeDp: Int) {
+            resize(sizeDp)
         }
 
         override fun onSttText(text: String) {
@@ -89,6 +112,7 @@ class FloatingMicService : Service() {
     override fun onCreate() {
         super.onCreate()
         runtime = VoiceAssistantRuntime.get(this)
+        AppTheme.apply(runtime.prefs.themeMode)
         wm = getSystemService(WINDOW_SERVICE) as WindowManager
         startForeground(NOTIF_ID, buildNotification())
         if (!Settings.canDrawOverlays(this)) {
@@ -96,6 +120,7 @@ class FloatingMicService : Service() {
             return
         }
         addOverlayView()
+        stopTheme = AppTheme.observe(this, ::refreshTheme)
         runtime.addObserver(observer)
         applyVisualState(runtime.supervisor.snapshot)
         isRunning = true
@@ -107,10 +132,10 @@ class FloatingMicService : Service() {
     override fun onDestroy() {
         isRunning = false
         runtime.notifyOverlayChanged()
+        stopTheme?.invoke()
         runtime.removeObserver(observer)
         mainHandler.removeCallbacksAndMessages(null)
-        rootView?.let { runCatching { wm.removeView(it) } }
-        rootView = null
+        if (::container.isInitialized && container.isAttachedToWindow) wm.removeView(container)
         super.onDestroy()
     }
 
@@ -124,152 +149,156 @@ class FloatingMicService : Service() {
             .build()
     }
 
-    private fun dp(v: Int): Int = TypedValue.applyDimension(
-        TypedValue.COMPLEX_UNIT_DIP,
-        v.toFloat(),
-        resources.displayMetrics,
-    ).toInt()
-
     private fun addOverlayView() {
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-        }
-
-        val pill = TextView(this).apply {
-            setTextColor(Ink.primary)
-            textSize = 16f
-            setPadding(dp(14), dp(8), dp(14), dp(8))
-            background = GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(Ink.key, Ink.rail)).apply {
-                cornerRadius = dp(22).toFloat()
-                setStroke(dp(1), Ink.glassEdge)
-            }
-            maxWidth = dp(320)
-            visibility = View.GONE
-        }
-
-        val params = WindowManager.LayoutParams(
+        params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
             PixelFormat.TRANSLUCENT,
-        ).apply {
-            // Top-left edge near the steering wheel right hand on iCAR 03
-            gravity = Gravity.TOP or Gravity.START
-            x = dp(18)
-            y = dp(120)
+        )
+        container = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            clipChildren = false
         }
+        dial = VoiceDial(this, overlayMode = true)
+        handle = DragHandle().apply {
+            addView(dial, FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT)
+        }
+        statusPill = TextView(this).apply {
+            typography(16)
+            pad(14, 7)
+            layoutDirection = View.LAYOUT_DIRECTION_LOCALE
+            ellipsize = TextUtils.TruncateAt.END
+            visibility = View.GONE
+        }
+        container.addView(handle, 0, 0)
+        container.addView(statusPill)
+        refreshTheme()
+        resize(runtime.prefs.floatingMicSizeDp)
+        wm.addView(container, params)
+        container.post { if (container.isAttachedToWindow) restorePosition() }
+    }
 
-        val btn = object : TextView(this) {
-            private var downX = 0f
-            private var downY = 0f
-            private var startX = 0
-            private var startY = 0
-            private var dragged = false
+    private fun refreshTheme() {
+        dial.invalidate()
+        statusPill.setTextColor(Ink.ink)
+        statusPill.background = shape(Ink.card.withAlpha(246), 99)
+        statusPill.raised()
+    }
 
-            override fun onTouchEvent(event: MotionEvent): Boolean = when (event.action) {
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (::container.isInitialized) {
+            statusPill.typography(16)
+            resize(runtime.prefs.floatingMicSizeDp)
+        }
+    }
+
+    private fun resize(sizeDp: Int) {
+        diameter = dp(sizeDp)
+        handle.layoutParams = handle.layoutParams.apply { width = diameter; height = diameter }
+        statusPill.maxLines = if (2 * statusPill.lineHeight + dp(14) <= diameter) 2 else 1
+        restorePosition()
+    }
+
+    private fun restorePosition() {
+        val metrics = resources.displayMetrics
+        area.set(0, 0, metrics.widthPixels, metrics.heightPixels)
+        if (container.isAttachedToWindow) {
+            val visible = Rect()
+            container.getWindowVisibleDisplayFrame(visible)
+            if (!visible.isEmpty) area.set(visible)
+        }
+        val saved = runtime.prefs.floatingMicPosition
+        moveTo(
+            saved?.let { (it.first * (area.width() - diameter)).roundToInt() } ?: dp(18),
+            saved?.let { (it.second * (area.height() - diameter)).roundToInt() } ?: dp(120),
+        )
+    }
+
+    // Anchor the window at the ball. Expanding or hiding a caption must not move the hit target.
+    private fun moveTo(x: Int, y: Int) {
+        position = placeMic(area.width(), area.height(), diameter, x, y)
+        val before = position.leftOfBall
+        val direction = if (before) View.LAYOUT_DIRECTION_RTL else View.LAYOUT_DIRECTION_LTR
+        if (container.layoutDirection != direction) container.layoutDirection = direction
+        val margins = statusPill.layoutParams as LinearLayout.LayoutParams
+        val gap = dp(8)
+        margins.leftMargin = if (before) 0 else gap
+        margins.rightMargin = if (before) gap else 0
+        params.gravity = Gravity.TOP or (if (before) Gravity.END else Gravity.START)
+        params.x = if (before) area.width() - diameter - position.x else position.x
+        params.y = position.y
+        val available = (position.pillRoom - gap).coerceIn(0, dp(320))
+        if (statusPill.maxWidth != available) statusPill.maxWidth = available
+        if (container.isAttachedToWindow) wm.updateViewLayout(container, params)
+    }
+
+    private inner class DragHandle : FrameLayout(this@FloatingMicService) {
+        private var downX = 0f
+        private var downY = 0f
+        private var start = position
+        private var dragged = false
+
+        init { isClickable = true }
+
+        override fun onTouchEvent(event: MotionEvent): Boolean {
+            when (event.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
                     downX = event.rawX
                     downY = event.rawY
-                    startX = params.x
-                    startY = params.y
+                    start = position
                     dragged = false
-                    true
                 }
-                MotionEvent.ACTION_MOVE -> {
-                    val dx = (event.rawX - downX).toInt()
-                    val dy = (event.rawY - downY).toInt()
-                    if (abs(dx) > dp(6) || abs(dy) > dp(6)) {
-                        dragged = true
-                        params.x = (startX + dx).coerceAtLeast(0)
-                        params.y = (startY + dy).coerceAtLeast(0)
-                        wm.updateViewLayout(container, params)
+                MotionEvent.ACTION_MOVE, MotionEvent.ACTION_UP -> {
+                    val dx = event.rawX - downX
+                    val dy = event.rawY - downY
+                    val slop = dp(6)
+                    if (dx * dx + dy * dy > slop * slop) dragged = true
+                    if (dragged) moveTo(start.x + dx.roundToInt(), start.y + dy.roundToInt())
+                    if (event.actionMasked == MotionEvent.ACTION_UP) {
+                        if (!dragged) return performClick()
+                        runtime.prefs.floatingMicPosition =
+                            position.x.toFloat() / (area.width() - diameter).coerceAtLeast(1) to
+                            position.y.toFloat() / (area.height() - diameter).coerceAtLeast(1)
                     }
-                    true
                 }
-                MotionEvent.ACTION_UP -> {
-                    if (!dragged) {
-                        performClick()
-                    }
-                    true
-                }
-                else -> false
+                MotionEvent.ACTION_CANCEL -> if (dragged) moveTo(start.x, start.y)
             }
-
-            override fun performClick(): Boolean {
-                super.performClick()
-                runtime.triggerVoiceTalk()
-                return true
-            }
-        }.apply {
-            isClickable = true
-            text = "小智"
-            gravity = Gravity.CENTER
-            setTextColor(Ink.primary)
-            textSize = 16f
-            width = dp(60)
-            height = dp(60)
-            background = makeCircleBg(Ink.mint)
+            return true
         }
 
-        container.addView(btn)
-        container.addView(pill, LinearLayout.LayoutParams(
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-            LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { marginStart = dp(8) })
-
-        wm.addView(container, params)
-        rootView = container
-        micButton = btn
-        statusPill = pill
+        override fun performClick(): Boolean {
+            super.performClick()
+            runtime.triggerVoiceTalk()
+            if (!runtime.prefs.xiaozhiBound) showPill("请先在 iCAR 智语中绑定小智")
+            return true
+        }
     }
 
     private fun applyVisualState(snap: ConnectionSnapshot) {
-        when {
-            snap.phase == ConnectionPhase.ONLINE && snap.sessionState == XiaozhiState.LISTENING -> {
-                micButton?.text = "聆听"
-                micButton?.background = makeCircleBg(Ink.rose)
-                showPill("正在聆听，说完自动回复…", autoHideMs = 0L)
-            }
-            snap.phase == ConnectionPhase.ONLINE && snap.sessionState == XiaozhiState.SPEAKING -> {
-                micButton?.text = "打断"
-                micButton?.background = makeCircleBg(Ink.amber)
-            }
-            snap.phase == ConnectionPhase.ONLINE || snap.phase == ConnectionPhase.READY -> {
-                micButton?.text = "小智"
-                micButton?.background = makeCircleBg(Ink.mint)
-            }
-            snap.phase == ConnectionPhase.CONNECTING -> {
-                micButton?.text = "连接"
-                micButton?.background = makeCircleBg(Ink.blue)
-            }
-            else -> {
-                micButton?.text = "未连"
-                micButton?.background = makeCircleBg(Ink.muted)
-            }
+        val state = snap.dialState
+        dial.setState(state)
+        handle.contentDescription = when (state) {
+            DialState.IDLE -> "点按说话"
+            DialState.LISTENING -> "正在聆听，点按结束"
+            DialState.SPEAKING -> "小智正在播报，点按打断"
+            DialState.UNBOUND -> "小智未绑定"
         }
-    }
-
-    private fun makeCircleBg(color: Int): LayerDrawable {
-        fun circle(vararg colors: Int) = GradientDrawable(GradientDrawable.Orientation.TL_BR, colors).apply {
-            shape = GradientDrawable.OVAL
+        if (state == DialState.LISTENING) {
+            showPill("正在聆听，说完自动回复…", autoHideMs = 0L)
+        } else if (listeningHint || state == DialState.UNBOUND) {
+            mainHandler.removeCallbacks(hidePillRunnable)
+            hidePillRunnable.run()
         }
-        val rim = circle(Color.WHITE, color, Ink.blue, color)
-        val body = circle(Ink.key, Ink.rail, Ink.active)
-        val inset = dp(2)
-        return LayerDrawable(arrayOf(rim, body)).apply { setLayerInset(1, inset, inset, inset, inset) }
     }
 
     private fun showPill(message: String, autoHideMs: Long = 5000L) {
-        mainHandler.post {
-            mainHandler.removeCallbacks(hidePillRunnable)
-            statusPill?.text = message
-            statusPill?.visibility = View.VISIBLE
-            if (autoHideMs > 0) {
-                mainHandler.postDelayed(hidePillRunnable, autoHideMs)
-            }
-        }
+        mainHandler.removeCallbacks(hidePillRunnable)
+        listeningHint = autoHideMs == 0L
+        statusPill.text = message
+        statusPill.visibility = View.VISIBLE
+        if (autoHideMs > 0) mainHandler.postDelayed(hidePillRunnable, autoHideMs)
     }
 }

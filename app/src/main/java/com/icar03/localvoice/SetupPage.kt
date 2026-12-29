@@ -25,27 +25,27 @@ internal class SetupPage(private val host: MainActivity) {
     private val step = host.setupStep
     private val split = host.wide && host.screenHeight >= 400 && host.resources.configuration.fontScale <= 1.25f
     private val vehicle = host.note("")
-    private val code = host.label("", if (host.compact) 35 else 49, Ink.mint, true)
+    private val code = host.label("", if (host.compact) 35 else 49, Ink.action, true)
     private val status = host.note("")
-    private val copy = host.button("复制激活码", Ink.mint) {
+    private val copy = host.button("复制激活码", Ink.action) {
         val value = host.runtime.supervisor.snapshot.activationCode
         if (value.isNotBlank()) host.copy("激活码", value)
     }
     private val refresh = host.button("刷新状态") { host.fetchCode() }
-    private val proceed = host.button("继续", Ink.mint) { host.leaveBinding() }
+    private val proceed = host.button("继续", Ink.action) { host.leaveBinding() }
 
     fun build(): View = with(host) {
         val root = column().pad(if (compact) 16 else 36, if (compact) 10 else 24)
         val header = row()
         val markSize = if (compact) 30 else 42
         header.put(icon(R.drawable.ic_brand_mark), markSize, markSize)
-        header.flex(label("iCAR  小智语音", if (compact) 18 else 24, bold = true), 8)
+        header.flex(label("iCAR 智语", if (compact) 18 else 24, bold = true), 8)
         if (!prefs.onboardingDone) {
-            header.put(note("第 $step / 3 步", Ink.mint))
+            header.put(note("第 $step / 3 步", Ink.action))
             val progress = row()
             repeat(3) { index ->
                 progress.put(View(host).apply {
-                    background = shape(if (index < step) Ink.mint else Ink.key, 3)
+                    background = shape(if (index < step) Ink.action else Ink.secondary, 3)
                 }, if (wide) 42 else 17, 5, gap = 5)
             }
             if (screenWidth / resources.configuration.fontScale >= 365) header.put(progress, gap = 8)
@@ -79,7 +79,7 @@ internal class SetupPage(private val host: MainActivity) {
         }
         if (step == 1) {
             val size = if (compact) 70 else 112
-            intro.put(iconTray(symbol, Ink.mint, size).pad(size / 9), size, size)
+            intro.put(iconTray(symbol, Ink.action, size).pad(size / 9), size, size)
         } else if (wide && !compact) intro.put(icon(symbol), 50, 50)
         intro.put(label(title, if (compact) 27 else 38, bold = true), gap = if (compact) 8 else 20)
         intro.put(label(sub, bodySp, Ink.muted), gap = 12)
@@ -88,8 +88,8 @@ internal class SetupPage(private val host: MainActivity) {
                 intro.rule(inset)
                 intro.put(vehicle, gap = 14)
                 refreshVehicle()
-                if (!hasMic) intro.put(button("授予麦克风权限", Ink.key, R.drawable.ic_mic, click = ::askMic), gap = 14)
-                else intro.put(note("已授予麦克风权限", Ink.mint), gap = 12)
+                if (!hasMic) intro.put(button("授予麦克风权限", Ink.secondary, R.drawable.ic_mic, click = ::askMic), gap = 14)
+                else intro.put(note("已授予麦克风权限", Ink.action), gap = 12)
             }
             2 -> {
                 val size = if (compact) 112 else 158
@@ -98,7 +98,7 @@ internal class SetupPage(private val host: MainActivity) {
                     setImageBitmap(QrGenerator.generate(CONSOLE, dp(size)))
                 }
                 intro.put(link, size, size, inset)
-                intro.put(button("打开 xiaozhi.me", Color.TRANSPARENT, tint = Ink.mint) {
+                intro.put(button("打开 xiaozhi.me", Color.TRANSPARENT, tint = Ink.action) {
                     try {
                         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(CONSOLE)))
                     } catch (_: ActivityNotFoundException) {
@@ -123,10 +123,10 @@ internal class SetupPage(private val host: MainActivity) {
 
     private fun safety() = with(host) {
         val box = panel()
-        box.put(label("免责声明与行车安全须知", bodySp + 3, Ink.amber, true).apply {
-            leading(R.drawable.ic_shield, Ink.amber, 24)
+        box.put(label("免责声明与行车安全须知", bodySp + 3, Ink.ink, true).apply {
+            leading(R.drawable.ic_shield, Ink.sun, 24)
         })
-        val terms = label(FULL_DISCLAIMER_TEXT, bodySp, Ink.primary).apply {
+        val terms = label(FULL_DISCLAIMER_TEXT, bodySp, Ink.ink).apply {
             setLineSpacing(0f, 1.18f)
             pad(8, 0)
         }
@@ -135,7 +135,7 @@ internal class SetupPage(private val host: MainActivity) {
         val agree = check("我已阅读并同意，知晓 AI 可能出错，愿意承担使用风险。", accepted)
         agree.setOnCheckedChangeListener { _, checked -> accepted = checked }
         box.put(agree, gap = 4)
-        box.put(button("同意并继续", Ink.mint) {
+        box.put(button("同意并继续", Ink.action) {
             if (agree.isChecked) {
                 prefs.disclaimerAccepted = true
                 bindDevice()
@@ -192,7 +192,7 @@ internal class SetupPage(private val host: MainActivity) {
 
     private fun places() = with(host) {
         val box = panel()
-        box.put(titleRow("常用地点", button("添加地点", Ink.key, R.drawable.ic_plus) { editPlace(null) }))
+        box.put(titleRow("常用地点", button("添加地点", Ink.secondary, R.drawable.ic_plus) { editPlace(null) }))
         val list = column()
         val places = runtime.poiMatcher.getPlaces()
         if (places.isEmpty()) list.put(note("暂未添加地点"))
@@ -202,12 +202,12 @@ internal class SetupPage(private val host: MainActivity) {
             item.put(label(place.name, bold = true))
             if (place.aliases.isNotEmpty()) item.put(note(place.aliases.joinToString("、")).limit(), gap = 4)
             val mode = if (place.hasCoordinates) "已设坐标" else "按名称导航"
-            item.put(note(listOf(mode, place.address).filter { it.isNotBlank() }.joinToString(" · "), Ink.mint).limit(), gap = 4)
+            item.put(note(listOf(mode, place.address).filter { it.isNotBlank() }.joinToString(" · "), Ink.action).limit(), gap = 4)
             list.put(item)
             list.rule()
         }
         box.content(list)
-        box.put(button("进入语音助手", Ink.mint, click = ::finishSetup), gap = 12)
+        box.put(button("进入语音助手", Ink.action, click = ::finishSetup), gap = 12)
         box
     }
 

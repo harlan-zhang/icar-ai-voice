@@ -244,7 +244,7 @@ class XiaozhiClient(
             }
 
             override fun onMessage(ws: WebSocket, bytes: ByteString) {
-                handleBinaryAudio(bytes.toByteArray())
+                if (webSocket === ws) handleBinaryAudio(bytes.toByteArray())
             }
 
             override fun onClosing(ws: WebSocket, code: Int, reason: String) {
@@ -470,10 +470,11 @@ class XiaozhiClient(
 
             "mcp" -> {
                 mcpExecutor.execute {
+                    if (webSocket !== ws) return@execute
                     val reply = runCatching { mcpServer.handleMcpMessage(obj) }
                         .onFailure { e -> emitLog("MCP 处理异常: ${e.message}") }
                         .getOrNull()
-                    if (reply != null) {
+                    if (reply != null && webSocket === ws) {
                         val method = obj.optJSONObject("payload")?.optString("method", "")
                         if (method == "tools/list" || method == "server/discover" || method == "initialize") {
                             emitLog("  [MCP] 已响应服务端 $method（iCAR 设备工具）")

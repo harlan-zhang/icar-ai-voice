@@ -20,15 +20,15 @@ internal class PlacePicker(
     initialPlace: PoiPlace,
     focusSearch: Boolean,
     private val accept: (PoiPlace) -> Unit,
-) : Dialog(host, android.R.style.Theme_Material_NoActionBar) {
+) : Dialog(host, if (Ink.day) android.R.style.Theme_Material_Light_NoActionBar else android.R.style.Theme_Material_NoActionBar) {
     private val lookup = PlaceLookup(host, ::showResults)
     private var reverse: PlaceRequest? = null
     private var selected = initialPlace.takeIf { it.hasCoordinates }
     private val keyboard = host.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
     private val query = host.field("城市、地点或地址", if (focusSearch) initialPlace.name else "")
     private val status = host.note("")
-    private val locationStatus = host.note("", Ink.mint).limit(2).pad(12, 4)
-        .tappable(Ink.key) { host.deviceLocation.request() }
+    private val locationStatus = host.note("", Ink.action).limit(2).pad(12, 4)
+        .tappable(Ink.secondary) { host.deviceLocation.request() }
     private val results = host.column()
     private val resultsScroll = host.scroll(results)
     private val menu = host.column().apply {
@@ -43,7 +43,7 @@ internal class PlacePicker(
     private val body = host.row()
     private val selectionTitle = host.label("", bold = true).limit()
     private val coords = host.note("").limit()
-    private val confirm = host.button("使用此位置", Ink.mint) {
+    private val confirm = host.button("使用此位置", Ink.action) {
         selected?.let {
             accept(it)
             dismiss()
@@ -78,6 +78,7 @@ internal class PlacePicker(
             arrange()
             this@PlacePicker.setContentView(root)
         }
+        window?.themeBars()
         window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE or
             if (focusSearch) WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE
             else WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN)
@@ -146,18 +147,18 @@ internal class PlacePicker(
                 textSize = 24f
                 pad(0)
             }, keySize, keySize, 4)
-            put(button("搜索", Ink.active, tint = Ink.mint) { search() }, gap = 8)
+            put(button("搜索", Ink.selected, tint = Ink.action) { search() }, gap = 8)
         }
     }
 
     private fun showHelp() = with(host) {
         status.text = getString(R.string.place_search_provider, lookup.provider)
-        status.setTextColor(Ink.mint)
+        status.setTextColor(Ink.action)
         results.removeAllViews()
         results.put(note("输入城市和地名，或轻点地图标记并查询地址。").pad(14, 2).apply { tag = HELP })
         if (wide) {
             results.put(note("双指缩放或点右侧加减键，拖动浏览地图。再次轻点可调整标记。").pad(14, 6), gap = 12)
-            results.put(note("请停车后操作", Ink.amber).pad(14, 6), gap = 8)
+            results.put(note("请停车后操作", Ink.sun).pad(14, 6), gap = 8)
         }
     }
 
@@ -185,9 +186,9 @@ internal class PlacePicker(
             else -> listOf("${places.size} 处", lookup.distanceOrigin).filter(String::isNotEmpty).joinToString(" · ")
         }
         status.text = listOf(lookup.provider, message).joinToString(" · ")
-        status.setTextColor(if (error != null || places.isEmpty() && !loading) Ink.amber else Ink.mint)
+        status.setTextColor(if (error != null || places.isEmpty() && !loading) Ink.danger else Ink.action)
         results.removeAllViews()
-        if (error != null) results.put(button("重试", Ink.active, tint = Ink.mint, click = ::search).apply { tag = RETRY })
+        if (error != null) results.put(button("重试", Ink.selected, tint = Ink.action, click = ::search).apply { tag = RETRY })
         for (candidate in places) results.put(candidateRow(candidate), gap = 4)
         resultsScroll.scrollTo(0, 0)
         arrange()
@@ -199,7 +200,7 @@ internal class PlacePicker(
             val item = results.getChildAt(i)
             val place = item.tag as? PoiPlace ?: continue
             item.isSelected = place == selected
-            item.tappable(if (item.isSelected) Ink.active else Ink.panel, 10) { select(place, fromMap = false) }
+            item.tappable(if (item.isSelected) Ink.selected else Ink.card, 10) { select(place, fromMap = false) }
         }
     }
 
