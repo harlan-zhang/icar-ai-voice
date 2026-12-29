@@ -99,6 +99,73 @@ class VoiceVehicleExecutor(
         const val VAL_OFF = 1
         const val VAL_ACTIVE = 2
 
+        private val SWITCH_OFF_TOKENS = setOf(
+            "false", "0", "off", "no", "close", "closed", "stop",
+            "disable", "disabled", "unfold", "unlock", "unlocked",
+            "关", "关闭", "停", "停止", "展开", "解锁",
+        )
+        private val SWITCH_ON_TOKENS = setOf(
+            "true", "1", "on", "yes", "open", "start",
+            "enable", "enabled", "fold", "lock", "locked",
+            "开", "打开", "开启", "折叠", "落锁",
+        )
+        private val WIPER_ON_MODES = setOf("low", "high", "auto", "mid", "fast", "slow")
+        private val FALLBACK_TEXT_KEYS = listOf("mode", "action", "state")
+        private val FALLBACK_VALUE_KEYS = listOf("value", "level")
+
+        private fun parseSwitchToken(
+            raw: Any?,
+            openMeansOff: Boolean = false,
+            allowWiperModes: Boolean = false,
+        ): Boolean? = when (raw) {
+            is Boolean -> raw
+            is Number -> raw.toDouble() != 0.0
+            is String -> {
+                val token = raw.trim().lowercase(Locale.ROOT)
+                when {
+                    token.isEmpty() -> null
+                    token == "open" && openMeansOff -> false
+                    token in SWITCH_OFF_TOKENS -> false
+                    token in SWITCH_ON_TOKENS -> true
+                    allowWiperModes && token in WIPER_ON_MODES -> true
+                    else -> null
+                }
+            }
+            else -> null
+        }
+
+        internal fun resolveSwitchOn(
+            params: Map<String, Any?>,
+            primaryKey: String = "on",
+            defaultValue: Boolean = true,
+        ): Boolean {
+            val openMeansOff = primaryKey == "fold" || primaryKey == "lock"
+            parseSwitchToken(params[primaryKey], openMeansOff = openMeansOff)?.let { return it }
+            if (primaryKey != "on") {
+                parseSwitchToken(params["on"], openMeansOff = openMeansOff)?.let { return it }
+            }
+            for (key in FALLBACK_TEXT_KEYS) {
+                parseSwitchToken(
+                    raw = params[key],
+                    openMeansOff = openMeansOff,
+                    allowWiperModes = key == "mode",
+                )?.let { return it }
+            }
+            for (key in FALLBACK_VALUE_KEYS) {
+                val raw = params[key] ?: continue
+                when (raw) {
+                    is Boolean -> return raw
+                    is Number -> {
+                        val d = raw.toDouble()
+                        if (d == 0.0) return false
+                        if (d > 0.0) return true
+                    }
+                    is String -> parseSwitchToken(raw, openMeansOff = openMeansOff)?.let { return it }
+                }
+            }
+            return defaultValue
+        }
+
         /**
          * Returns a human-readable confirmation reason when an action is sensitive and should
          * require secondary confirmation before executing (via voice or UI dialog).
@@ -119,20 +186,20 @@ class VoiceVehicleExecutor(
                 }
             }
             "door_lock" -> {
-                val lock = action.params["lock"] != false
+                val lock = resolveSwitchOn(action.params, primaryKey = "lock")
                 if (!lock) "解锁中控车门（请确认车辆已停稳且周围安全）" else null
             }
             "wiper_maint" -> {
-                if (action.params["on"] != false) "开启雨刮维修立起模式（请确认车辆已挂 P 挡）" else null
+                if (resolveSwitchOn(action.params)) "开启雨刮维修立起模式（请确认车辆已挂 P 挡）" else null
             }
             "car_wash_mode" -> {
-                if (action.params["on"] != false) "开启洗车模式（将自动关窗折叠后视镜）" else null
+                if (resolveSwitchOn(action.params)) "开启洗车模式（将自动关窗折叠后视镜）" else null
             }
             "camping_mode" -> {
-                if (action.params["on"] != false) "开启露营模式" else null
+                if (resolveSwitchOn(action.params)) "开启露营模式" else null
             }
             "pet_mode" -> {
-                if (action.params["on"] != false) "开启宠物模式" else null
+                if (resolveSwitchOn(action.params)) "开启宠物模式" else null
             }
             else -> null
         }
@@ -194,64 +261,70 @@ class VoiceVehicleExecutor(
         return runCatching {
             when (action.type) {
                 "wiper_front" -> {
-                    val mode = action.params["mode"]?.toString()?.lowercase() ?: "low"
+                    val rawMode = (action.params["mode"] as? String)?.trim()?.lowercase(Locale.ROOT).orEmpty()
+                    val mode = when {
+                        rawMode.isNotEmpty() -> rawMode
+                        !resolveSwitchOn(action.params) -> "off"
+                        else -> "low"
+                    }
                     val value = when (mode) {
-                        "off" -> 1
-                        "high" -> 3
+                        "off", "close", "closed", "stop", "false", "0", "关", "关闭", "停", "停止" -> 1
+                        "high", "fast" -> 3
                         "auto" -> 4
                         else -> 2
                     }
-                    sendIntOrDry(action, SIG_WIPER_FRONT, AREA_GLOBAL, value, "前雨刮($mode)", dryRun)
+                    val labelMode = if (value == 1) "off" else mode
+                    sendIntOrDry(action, SIG_WIPER_FRONT, AREA_GLOBAL, value, "前雨刮($labelMode)", dryRun)
                 }
 
                 "wiper_rear" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     sendIntOrDry(action, SIG_WIPER_REAR, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "后雨刮(${if (on) "开" else "关"})", dryRun)
                 }
 
                 "wiper_maint" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     if (on) blockIfNonPark(action, "开启雨刮维修模式", dryRun)?.let { return it }
                     sendIntOrDry(action, SIG_WIPER_MAINT, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "雨刮维修模式(${if (on) "开" else "关"})", dryRun)
                 }
 
                 "mirror_heat", "defrost_rear" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     sendIntOrDry(action, SIG_HVAC_DEFROSTER, AREA_DEFROST_REAR, if (on) VAL_ACTIVE else VAL_OFF, "后视镜加热/后除霜(${if (on) "开" else "关"})", dryRun)
                 }
 
                 "defrost_front" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     sendIntOrDry(action, SIG_HVAC_DEFROSTER, AREA_DEFROST_FRONT, if (on) VAL_ACTIVE else VAL_OFF, "前挡除霜(${if (on) "开" else "关"})", dryRun)
                 }
 
                 "front_wind_heat" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     sendIntOrDry(action, SIG_FRONT_WIND_HEAT, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "前风挡电加热(${if (on) "开" else "关"})", dryRun)
                 }
 
                 "fog_light_rear" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     sendIntOrDry(action, SIG_REAR_FOG_LIGHT, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "后雾灯(${if (on) "开" else "关"})", dryRun)
                 }
 
                 "fog_light_front" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     sendIntOrDry(action, SIG_FOG_LIGHT_STATE, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "前雾灯(${if (on) "开" else "关"})", dryRun)
                 }
 
                 "hvac_power" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     sendIntOrDry(action, SIG_HVAC_POWER_ON, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "空调电源(${if (on) "开" else "关"})", dryRun)
                 }
 
                 "hvac_ac" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     sendIntOrDry(action, SIG_HVAC_AC_ON, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "AC制冷(${if (on) "开" else "关"})", dryRun)
                 }
 
                 "hvac_auto" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     sendIntOrDry(action, SIG_HVAC_AUTO_ON, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "自动空调AUTO(${if (on) "开" else "关"})", dryRun)
                 }
 
@@ -280,12 +353,12 @@ class VoiceVehicleExecutor(
                 }
 
                 "hvac_dual" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     sendIntOrDry(action, SIG_HVAC_DUAL_STATE, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "温区同步(${if (on) "开" else "关"})", dryRun)
                 }
 
                 "hvac_ion" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     sendIntOrDry(action, SIG_HVAC_ION_GEN, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "负离子净化(${if (on) "开" else "关"})", dryRun)
                 }
 
@@ -330,7 +403,7 @@ class VoiceVehicleExecutor(
 
                 "seat_massage" -> {
                     val isPassenger = action.params["seat"]?.toString() == "passenger"
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     val sig = if (isPassenger) SIG_SEAT_PASSENGER_MASSAGE else SIG_SEAT_DRIVER_MASSAGE
                     sendIntOrDry(action, sig, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "${if (isPassenger) "副驾" else "主驾"}座椅按摩(${if (on) "开" else "关"})", dryRun)
                 }
@@ -391,33 +464,33 @@ class VoiceVehicleExecutor(
                 }
 
                 "mirror_fold" -> {
-                    val fold = action.params["fold"] != false
+                    val fold = resolveSwitchOn(action.params, primaryKey = "fold")
                     sendIntOrDry(action, SIG_MIRROR_FOLD, AREA_GLOBAL, if (fold) 2 else 1, "外后视镜(${if (fold) "折叠" else "展开"})", dryRun)
                 }
 
                 "door_lock" -> {
-                    val lock = action.params["lock"] != false
+                    val lock = resolveSwitchOn(action.params, primaryKey = "lock")
                     if (!lock) blockIfNonPark(action, "语音解锁车门", dryRun)?.let { return it }
                     sendIntOrDry(action, SIG_DOOR_LOCK_REQ, AREA_GLOBAL, if (lock) 1 else 2, "中控锁(${if (lock) "落锁" else "解锁"})", dryRun)
                 }
 
                 "dome_light" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     sendIntOrDry(action, SIG_DOME_LIGHT, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "车内顶灯(${if (on) "开" else "关"})", dryRun)
                 }
 
                 "ambient_light" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     sendIntOrDry(action, SIG_ATMO_LIGHT_ON, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "车内氛围灯(${if (on) "开" else "关"})", dryRun)
                 }
 
                 "headlight_hma" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     sendIntOrDry(action, SIG_HEADLIGHT_HMA, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "智能远光灯(${if (on) "开" else "关"})", dryRun)
                 }
 
                 "wireless_charge" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     sendIntOrDry(action, SIG_WIRELESS_CHARGE, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "手机无线充电(${if (on) "开" else "关"})", dryRun)
                 }
 
@@ -431,7 +504,7 @@ class VoiceVehicleExecutor(
                 }
 
                 "avm_360" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     sendIntOrDry(action, SIG_AVM_REQUEST, AREA_GLOBAL, if (on) 1 else 0, "360°全景影像(${if (on) "开" else "关"})", dryRun)
                 }
 
@@ -452,29 +525,29 @@ class VoiceVehicleExecutor(
                 }
 
                 "auto_hold" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     sendIntOrDry(action, SIG_AUTO_HOLD, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "自动驻车AutoHold(${if (on) "开" else "关"})", dryRun)
                 }
 
                 "sentinel_mode" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     sendIntOrDry(action, SIG_SENTINEL_SETTING, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "哨兵模式(${if (on) "开" else "关"})", dryRun)
                 }
 
                 "car_wash_mode" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     if (on) blockIfNonPark(action, "开启洗车模式", dryRun)?.let { return it }
                     sendIntOrDry(action, SIG_CAR_WASH_MODE, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "洗车模式(${if (on) "开" else "关"})", dryRun)
                 }
 
                 "camping_mode" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     if (on) blockIfNonPark(action, "开启露营模式", dryRun)?.let { return it }
                     sendIntOrDry(action, SIG_CAMPING_MODE, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "露营模式(${if (on) "开" else "关"})", dryRun)
                 }
 
                 "pet_mode" -> {
-                    val on = action.params["on"] != false
+                    val on = resolveSwitchOn(action.params)
                     if (on) blockIfNonPark(action, "开启宠物模式", dryRun)?.let { return it }
                     sendIntOrDry(action, SIG_PET_MODE, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "宠物模式(${if (on) "开" else "关"})", dryRun)
                 }
