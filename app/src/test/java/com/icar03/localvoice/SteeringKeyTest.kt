@@ -103,6 +103,19 @@ class SteeringKeyTest {
         assertEquals(listOf(SHORT_PRESS), triggers)
     }
 
+    @Test fun supercarBackRequiresTheVoiceWindowAndAnAwakeOrMissingService() {
+        val speech = "com.tencent.supercar"
+        assertNull(VoiceKeyAccessibilityService.speechWindow(speech, "com.android.settings", true) {
+            error("Non-speech windows must not query the service")
+        })
+        assertNull(VoiceKeyAccessibilityService.speechWindow("", speech, true) { false })
+        assertNull(VoiceKeyAccessibilityService.speechWindow(speech, "", true) { false })
+        assertEquals(speech, VoiceKeyAccessibilityService.speechWindow("", speech, true) { true })
+        assertEquals(speech, VoiceKeyAccessibilityService.speechWindow(speech, "", false) {
+            error("Disconnected services cannot answer isAwake")
+        })
+    }
+
     @Test fun activeWindowOverridesStaleSpeechEventsBeforeBack() {
         val speech = "com.iflytek.cutefly.speechclient.hmi"
         assertNull(VoiceKeyAccessibilityService.speechWindow(speech, "com.android.settings"))

@@ -41,7 +41,8 @@ class AppPrefs internal constructor(private val sp: SharedPreferences) {
         private const val KEY_SAFETY_GUARD = "safety_guard"
         private const val KEY_SENSITIVE_CONFIRM = "sensitive_confirm"
         private const val KEY_STEERING_TAKEOVER = "steering_takeover"
-        private const val KEY_STEERING_MODE = "steering_trigger_mode"
+        // Start fresh once in 2.0.4, including installs with the old DOUBLE_OR_LONG default.
+        private const val KEY_STEERING_MODE = "steering_trigger_mode_v2"
         private const val KEY_LEARNED_KEYCODE = "learned_keycode"
         private const val KEY_AUDIO_SOURCE = "audio_source"
         private const val KEY_DRY_RUN_MODE = "dry_run_mode" // -1=auto, 0=live, 1=dry
@@ -123,7 +124,6 @@ class AppPrefs internal constructor(private val sp: SharedPreferences) {
     var steeringTriggerMode: SteeringTriggerMode
         get() {
             val saved = sp.getString(KEY_STEERING_MODE, null)
-            // Unset and legacy SINGLE_TAKEOVER both use release-based takeover.
             return SteeringTriggerMode.entries.firstOrNull { it.name == saved } ?: SteeringTriggerMode.SHORT_TAKEOVER
         }
         set(value) = sp.edit().putString(KEY_STEERING_MODE, value.name).apply()

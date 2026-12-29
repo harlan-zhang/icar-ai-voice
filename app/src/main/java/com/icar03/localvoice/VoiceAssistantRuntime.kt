@@ -9,6 +9,7 @@ import android.speech.tts.TextToSpeech
 import android.util.Log
 import android.view.KeyEvent
 import com.icar03.localvoice.car.AmapNavigator
+import com.icar03.localvoice.car.BinderOemSpeechSuppressor
 import com.icar03.localvoice.car.BinderVirtualCarTransport
 import com.icar03.localvoice.car.CapabilityAutoDetectResult
 import com.icar03.localvoice.car.HwKeyEdge
@@ -156,6 +157,8 @@ class VoiceAssistantRuntime private constructor(private val appContext: Context)
         learnedKeyCode = prefs.learnedSteeringKeyCode
     }
 
+    internal val oemSpeechSuppressor = BinderOemSpeechSuppressor(appContext, ::addLog)
+
     val virtualCar = BinderVirtualCarTransport(appContext, onConnectionChanged = {
         observers.forEach { it.onVehicleConnectionChanged() }
     }) { edge ->
@@ -243,6 +246,7 @@ class VoiceAssistantRuntime private constructor(private val appContext: Context)
 
     init {
         virtualCar.bind()
+        oemSpeechSuppressor.bind()
         loadPoisFromDisk()
         loadShortcutsFromDisk()
         initTts()
@@ -498,11 +502,14 @@ class VoiceAssistantRuntime private constructor(private val appContext: Context)
     private fun handleSteeringTakeover(reason: SteeringTriggerReason, keyCode: Int) {
         addLog("⚡ 触发${reason.label} (keyCode=$keyCode)，接管唤醒小智！")
         val state = xiaozhiClient.state
-        if (state == XiaozhiState.SPEAKING || state == XiaozhiState.LISTENING) {
-            triggerVoiceTalk()
+        val stoppedOem = oemSpeechSuppressor.suppressBriefly()
+        val interrupt = state == XiaozhiState.SPEAKING || state == XiaozhiState.LISTENING
+        if (interrupt) triggerVoiceTalk()
+        val dismissed = (!stoppedOem || !oemSpeechSuppressor.isConnected()) &&
             VoiceKeyAccessibilityService.dismissOemVoiceIfVisible()
-        } else if (VoiceKeyAccessibilityService.dismissOemVoiceIfVisible()) {
-            mainHandler.postDelayed({ if (xiaozhiClient.state == state) triggerVoiceTalk() }, 180L)
+        if (interrupt) return
+        if ((stoppedOem || dismissed) && (state == XiaozhiState.DISCONNECTED || state == XiaozhiState.IDLE)) {
+            mainHandler.postDelayed({ if (xiaozhiClient.state == state) triggerVoiceTalk() }, 160L)
         } else {
             triggerVoiceTalk()
         }

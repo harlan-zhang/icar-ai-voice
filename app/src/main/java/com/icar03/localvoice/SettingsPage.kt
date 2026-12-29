@@ -184,7 +184,7 @@ internal class SettingsPage(private val host: MainActivity) {
     }
 
     private fun wake() = with(host) {
-        section("方向盘语音键", "默认短按方向盘语音键唤醒或打断小智，保留原车长按功能。开启无障碍后会在接管时自动关闭原车语音。", R.drawable.ic_wheel)
+        section("方向盘语音键", "默认短按唤醒/打断小智并自动关闭原车语音，长按保留原车功能。", R.drawable.ic_wheel)
         content.put(toggle("启用方向盘语音键接管", prefs.steeringTakeoverEnabled, runtime::updateSteeringTakeover), gap = 10)
         options(prefs.steeringTriggerMode, SteeringTriggerMode.entries.map { it to it.label }, runtime::updateSteeringMode)
         content.put(accessibility, gap = 12)

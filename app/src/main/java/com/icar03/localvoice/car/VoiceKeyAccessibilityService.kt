@@ -12,12 +12,14 @@ import com.icar03.localvoice.VoiceAssistantRuntime
 class VoiceKeyAccessibilityService : AccessibilityService() {
     companion object {
         private const val TAG = "VoiceKeyA11y"
+        private const val SUPERCAR = "com.tencent.supercar"
         private val OEM_SPEECH_PACKAGES = setOf(
             "com.mengbo.speechagent",
             "com.mengbo.mbspeechserver",
             "com.mengbo.aiservice",
             "com.chery.speech",
             "com.tencent.wecarspeech",
+            SUPERCAR,
             "com.iflytek.cutefly.speechclient.hmi",
             "com.iflytek.autofly.voice",
         )
@@ -36,8 +38,18 @@ class VoiceKeyAccessibilityService : AccessibilityService() {
             return false
         }
 
-        internal fun speechWindow(foreground: String, active: String): String? =
-            active.ifBlank { foreground }.takeIf { it in OEM_SPEECH_PACKAGES }
+        internal fun speechWindow(
+            foreground: String,
+            active: String,
+            oemConnected: Boolean = false,
+            isAwake: () -> Boolean = { false },
+        ): String? {
+            val current = active.ifBlank { foreground }
+            if (current !in OEM_SPEECH_PACKAGES) return null
+            // Supercar also owns an idle overlay. Never send BACK for that window.
+            if (current == SUPERCAR && oemConnected && !isAwake()) return null
+            return current
+        }
     }
 
     private val handler = Handler(Looper.getMainLooper())
@@ -49,7 +61,9 @@ class VoiceKeyAccessibilityService : AccessibilityService() {
         // A newer active window takes precedence over a delayed accessibility event.
         val root = rootInActiveWindow
         val active = try { root?.packageName?.toString().orEmpty() } finally { root?.recycle() }
-        val speech = speechWindow(foregroundPackage, active) ?: return false
+        val oem = VoiceAssistantRuntime.get(this).oemSpeechSuppressor
+        val speech = speechWindow(foregroundPackage, active, oem.isConnected(), oem::isOemSpeechAwake)
+            ?: return false
         if (!performGlobalAction(GLOBAL_ACTION_BACK)) return false
         handler.removeCallbacks(retry)
         foregroundPackage = ""

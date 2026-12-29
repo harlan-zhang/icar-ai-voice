@@ -23,9 +23,21 @@ class BindingAndOverlayTest {
         assertEquals(SteeringTriggerMode.DOUBLE_OR_LONG, restored.steeringTriggerMode)
         assertEquals(502, restored.learnedSteeringKeyCode)
         restored.learnedSteeringKeyCode = -1
-        store.edit().putString("steering_trigger_mode", "unknown").apply()
+        store.edit().putString("steering_trigger_mode_v2", "unknown").apply()
         assertEquals(SteeringTriggerMode.SHORT_TAKEOVER, prefs.steeringTriggerMode)
         assertEquals(-1, prefs.learnedSteeringKeyCode)
+    }
+
+    @Test fun upgradeResetsLegacyDoubleOrLongOnceAndKeepsNewManualChoice() {
+        val store = memoryPreferences()
+        store.edit().putString("steering_trigger_mode", "DOUBLE_OR_LONG").apply()
+        val upgraded = AppPrefs(store)
+        assertEquals(SteeringTriggerMode.SHORT_TAKEOVER, upgraded.steeringTriggerMode)
+        upgraded.steeringTriggerMode = SteeringTriggerMode.DOUBLE_OR_LONG
+        assertEquals("DOUBLE_OR_LONG", store.getString("steering_trigger_mode_v2", null))
+        assertEquals(SteeringTriggerMode.DOUBLE_OR_LONG, AppPrefs(store).steeringTriggerMode)
+        upgraded.steeringTriggerMode = SteeringTriggerMode.SHORT_TAKEOVER
+        assertEquals(SteeringTriggerMode.SHORT_TAKEOVER, AppPrefs(store).steeringTriggerMode)
     }
 
     @Test fun resetReplacesBothIdsAndRemovesOnlyWebSocketCredentials() {
