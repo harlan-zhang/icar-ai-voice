@@ -16,10 +16,21 @@ import org.junit.Test
 
 class SwitchParamParsingTest {
 
-    private class FakeTransport(var gear: Int = VoiceVehicleExecutor.GEAR_P) : VirtualCarTransport {
+    private class FakeTransport(
+        var gear: Int = VoiceVehicleExecutor.GEAR_P,
+        var rearWiperState: Int = VoiceVehicleExecutor.VAL_OFF,
+        var throwOnRearWiperRead: Boolean = false,
+    ) : VirtualCarTransport {
         val intCalls = mutableListOf<Triple<Int, Int, Int>>()
         override fun isConnected(): Boolean = true
-        override fun getInt(signalId: Int, area: Int): Int = if (signalId == VoiceVehicleExecutor.SIG_GEAR) gear else 0
+        override fun getInt(signalId: Int, area: Int): Int = when (signalId) {
+            VoiceVehicleExecutor.SIG_GEAR -> gear
+            VoiceVehicleExecutor.SIG_WIPER_REAR -> {
+                if (throwOnRearWiperRead) throw IllegalStateException("readback unavailable")
+                rearWiperState
+            }
+            else -> 0
+        }
         override fun getFloat(signalId: Int, area: Int): Float = 0f
         override fun sendInt(signalId: Int, area: Int, value: Int) {
             intCalls.add(Triple(signalId, area, value))
@@ -28,7 +39,7 @@ class SwitchParamParsingTest {
     }
 
     @Test
-    fun rearWiperOffWorksAcrossAllParameterFormats() {
+    fun rearWiperOffTogglesWithPulseWhenCurrentlyOn() {
         val offCases = listOf(
             mapOf("on" to false),
             mapOf("on" to "false"),
@@ -39,38 +50,79 @@ class SwitchParamParsingTest {
             mapOf("level" to 0),
         )
         for (params in offCases) {
-            val transport = FakeTransport()
+            val transport = FakeTransport(rearWiperState = VoiceVehicleExecutor.VAL_ACTIVE)
             val exec = VoiceVehicleExecutor(transport, interActionDelayMs = 0L)
             val res = exec.executeSingle(VoiceAction("wiper_rear", params), dryRun = false)
             assertTrue("Expected success for $params", res.ok)
             assertTrue("Expected 后雨刮(关) for $params, got ${res.message}", res.message.contains("后雨刮(关)"))
             assertEquals(
-                "Expected sig=609 val=1 for $params",
-                listOf(Triple(VoiceVehicleExecutor.SIG_WIPER_REAR, 0, VoiceVehicleExecutor.VAL_OFF)),
+                "Expected toggle pulse sig=609 val=2 for $params",
+                listOf(Triple(VoiceVehicleExecutor.SIG_WIPER_REAR, 0, VoiceVehicleExecutor.VAL_ACTIVE)),
                 transport.intCalls,
             )
         }
     }
 
     @Test
-    fun rearWiperOnWorksForTrueLowAndEmptyParams() {
+    fun rearWiperOnTogglesWithPulseWhenCurrentlyOff() {
         val onCases = listOf(
             mapOf("on" to true),
             mapOf("mode" to "low"),
             emptyMap(),
         )
         for (params in onCases) {
-            val transport = FakeTransport()
+            val transport = FakeTransport(rearWiperState = VoiceVehicleExecutor.VAL_OFF)
             val exec = VoiceVehicleExecutor(transport, interActionDelayMs = 0L)
             val res = exec.executeSingle(VoiceAction("wiper_rear", params), dryRun = false)
             assertTrue("Expected success for $params", res.ok)
             assertTrue("Expected 后雨刮(开) for $params, got ${res.message}", res.message.contains("后雨刮(开)"))
             assertEquals(
-                "Expected sig=609 val=2 for $params",
+                "Expected toggle pulse sig=609 val=2 for $params",
                 listOf(Triple(VoiceVehicleExecutor.SIG_WIPER_REAR, 0, VoiceVehicleExecutor.VAL_ACTIVE)),
                 transport.intCalls,
             )
         }
+    }
+
+    @Test
+    fun rearWiperIsIdempotentWhenAlreadyInDesiredStateAndPulsesWhenReadbackUnavailable() {
+        // Already OFF + OFF -> 0 writes
+        val offTransport = FakeTransport(rearWiperState = VoiceVehicleExecutor.VAL_OFF)
+        val offRes = VoiceVehicleExecutor(offTransport, interActionDelayMs = 0L)
+            .executeSingle(VoiceAction("wiper_rear", mapOf("on" to false)), dryRun = false)
+        assertTrue(offRes.ok)
+        assertTrue("Expected 后雨刮已处于关闭状态, got ${offRes.message}", offRes.message.contains("后雨刮已处于关闭状态"))
+        assertTrue("Expected 0 CAN writes when already OFF", offTransport.intCalls.isEmpty())
+
+        // Already ON + ON -> 0 writes
+        val onTransport = FakeTransport(rearWiperState = VoiceVehicleExecutor.VAL_ACTIVE)
+        val onRes = VoiceVehicleExecutor(onTransport, interActionDelayMs = 0L)
+            .executeSingle(VoiceAction("wiper_rear", mapOf("on" to true)), dryRun = false)
+        assertTrue(onRes.ok)
+        assertTrue("Expected 后雨刮已处于开启状态, got ${onRes.message}", onRes.message.contains("后雨刮已处于开启状态"))
+        assertTrue("Expected 0 CAN writes when already ON", onTransport.intCalls.isEmpty())
+
+        // Readback throws + OFF -> sends pulse val=2
+        val throwTransport = FakeTransport(throwOnRearWiperRead = true)
+        val throwRes = VoiceVehicleExecutor(throwTransport, interActionDelayMs = 0L)
+            .executeSingle(VoiceAction("wiper_rear", mapOf("on" to false)), dryRun = false)
+        assertTrue(throwRes.ok)
+        assertTrue(throwRes.message.contains("后雨刮(关)"))
+        assertEquals(
+            listOf(Triple(VoiceVehicleExecutor.SIG_WIPER_REAR, 0, VoiceVehicleExecutor.VAL_ACTIVE)),
+            throwTransport.intCalls,
+        )
+
+        // Readback returns 0 (unknown) + OFF -> sends pulse val=2
+        val zeroTransport = FakeTransport(rearWiperState = 0)
+        val zeroRes = VoiceVehicleExecutor(zeroTransport, interActionDelayMs = 0L)
+            .executeSingle(VoiceAction("wiper_rear", mapOf("mode" to "off")), dryRun = false)
+        assertTrue(zeroRes.ok)
+        assertTrue(zeroRes.message.contains("后雨刮(关)"))
+        assertEquals(
+            listOf(Triple(VoiceVehicleExecutor.SIG_WIPER_REAR, 0, VoiceVehicleExecutor.VAL_ACTIVE)),
+            zeroTransport.intCalls,
+        )
     }
 
     @Test
@@ -183,7 +235,7 @@ class SwitchParamParsingTest {
 
     @Test
     fun mcpBatchControlTurnsOffRearWiperWhenLlmSendsModeOff() {
-        val transport = FakeTransport()
+        val transport = FakeTransport(rearWiperState = VoiceVehicleExecutor.VAL_ACTIVE)
         val mcp = XiaozhiMcpServer(
             executor = VoiceVehicleExecutor(transport, interActionDelayMs = 0L),
             poiMatcher = PoiMatcher(),
@@ -218,7 +270,7 @@ class SwitchParamParsingTest {
         val text = result.getJSONArray("content").getJSONObject(0).getString("text")
         assertTrue("Expected 后雨刮(关) in MCP result, got $text", text.contains("后雨刮(关)"))
         assertEquals(
-            listOf(Triple(VoiceVehicleExecutor.SIG_WIPER_REAR, 0, VoiceVehicleExecutor.VAL_OFF)),
+            listOf(Triple(VoiceVehicleExecutor.SIG_WIPER_REAR, 0, VoiceVehicleExecutor.VAL_ACTIVE)),
             transport.intCalls,
         )
     }

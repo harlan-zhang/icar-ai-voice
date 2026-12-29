@@ -279,7 +279,25 @@ class VoiceVehicleExecutor(
 
                 "wiper_rear" -> {
                     val on = resolveSwitchOn(action.params)
-                    sendIntOrDry(action, SIG_WIPER_REAR, AREA_GLOBAL, if (on) VAL_ACTIVE else VAL_OFF, "后雨刮(${if (on) "开" else "关"})", dryRun)
+                    val desired = if (on) VAL_ACTIVE else VAL_OFF
+                    val stateLabel = if (on) "开" else "关"
+                    if (dryRun) {
+                        sendIntOrDry(action, SIG_WIPER_REAR, AREA_GLOBAL, VAL_ACTIVE, "后雨刮($stateLabel)", true)
+                    } else {
+                        // Verified from Chery MB_CarSettings oatdump: CAN #609 readback is 1=OFF / 2=ON,
+                        // while write is a momentary toggle pulse (always send 2; 1 is ignored by BCM).
+                        val current = runCatching { transport.getInt(SIG_WIPER_REAR, AREA_GLOBAL) }.getOrNull()
+                        if (current == desired) {
+                            ActionExecutionResult(
+                                action = action,
+                                ok = true,
+                                dryRun = false,
+                                message = "后雨刮已处于${if (on) "开启" else "关闭"}状态 [sig=$SIG_WIPER_REAR,area=$AREA_GLOBAL,cur=$current]",
+                            )
+                        } else {
+                            sendIntOrDry(action, SIG_WIPER_REAR, AREA_GLOBAL, VAL_ACTIVE, "后雨刮($stateLabel)", false)
+                        }
+                    }
                 }
 
                 "wiper_maint" -> {
